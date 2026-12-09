@@ -1061,17 +1061,25 @@ impl OxyConvertApp {
                             ui.end_row();
 
                             ui.label("Category:");
-                            egui::ComboBox::from_id_salt("cat_combo")
-                                .selected_text(self.manifest_draft.category.display_name())
-                                .show_ui(ui, |ui| {
-                                    for c in AddonCategory::ALL {
-                                        ui.selectable_value(
-                                            &mut self.manifest_draft.category,
-                                            c,
-                                            c.display_name(),
-                                        );
-                                    }
-                                });
+                            let field_width = ui.spacing().text_edit_width;
+                            let category = self.manifest_draft.category.display_name();
+                            ui.allocate_ui(vec2(field_width, ui.spacing().interact_size.y), |ui| {
+                                egui::ComboBox::from_id_salt("cat_combo")
+                                    .width(field_width)
+                                    .truncate()
+                                    .selected_text(category)
+                                    .show_ui(ui, |ui| {
+                                        for c in AddonCategory::ALL {
+                                            ui.selectable_value(
+                                                &mut self.manifest_draft.category,
+                                                c,
+                                                c.display_name(),
+                                            );
+                                        }
+                                    })
+                                    .response
+                                    .on_hover_text(category);
+                            });
                             ui.end_row();
 
                             ui.label("Description:");
