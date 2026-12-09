@@ -98,7 +98,10 @@ oxyconvert
 3. Use the tabs next to the source name to review **Python** or **WebAssembly**, the **Manifest**, and any warnings in **Report**. Drag the divider to give either pane more room.
 4. Choose **Save Package…** to export a `.oxyaddon` or **Install to OxyBrush** to use the package locally.
 
+On a fresh launch, choose **Try an example** to explore a conversion. **File → Open Recent** lists the files you opened and the packages you saved. OxyStudio can also show this local history in **Recent**. Use `oxyconvert open "path/to/file.oxyaddon"` to open a file in the desktop app from the command line.
+
 To install into a specific OxyBrush build, save the package and open **Plugins → Install add-on…** in that app. This works for OxyBrush Beta and gives you control when installations use different plug-in folders.
+Direct installation uses the native OxyBrush data folder, or the Linux Flatpak data folder if it is the only one found. Set `OXYBRUSH_PLUGINS_DIR` to choose a specific folder for direct installation.
 
 The desktop uses the OxyBrush suite’s Sculptor colors and Inter typography, with rounded source and output panes and a compact conversion toolbar. Switch to Graphite or choose a different accent in **Appearance**. [Inter font license](assets/fonts/OFL.txt)
 

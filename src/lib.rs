@@ -4,6 +4,8 @@ pub mod api;
 pub mod cli;
 pub mod converters;
 pub mod package;
+mod private_file;
+mod recent;
 pub mod ui;
 
 pub use api::{OxcClient, ServerHandle, start_server};

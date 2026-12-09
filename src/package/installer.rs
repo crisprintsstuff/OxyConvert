@@ -23,29 +23,7 @@ pub fn oxybrush_data_dir() -> Option<PathBuf> {
 
     #[cfg(windows)]
     {
-        // First check standard APPDATA (Roaming)
-        if let Some(appdata) = dirs::config_dir() {
-            let candidate = appdata.join("oxybrush");
-            if candidate.exists() {
-                return Some(candidate);
-            }
-            let candidate_upper = appdata.join("OxyBrush");
-            if candidate_upper.exists() {
-                return Some(candidate_upper);
-            }
-        }
-        // Then check LOCALAPPDATA
-        if let Some(local) = dirs::data_local_dir() {
-            let candidate = local.join("OxyBrush");
-            if candidate.exists() {
-                return Some(candidate);
-            }
-            let candidate_lower = local.join("oxybrush");
-            if candidate_lower.exists() {
-                return Some(candidate_lower);
-            }
-        }
-        // Default to LOCALAPPDATA / OxyBrush or APPDATA / oxybrush
+        // Both current Brush channels look for plugins under Local AppData.
         dirs::data_local_dir().map(|d| d.join("OxyBrush"))
     }
 
@@ -56,7 +34,13 @@ pub fn oxybrush_data_dir() -> Option<PathBuf> {
 
     #[cfg(not(any(windows, target_os = "macos")))]
     {
-        dirs::data_local_dir().map(|d| d.join("oxybrush"))
+        let native = dirs::data_local_dir().map(|d| d.join("oxybrush"));
+        if native.as_deref().is_some_and(Path::is_dir) {
+            return native;
+        }
+        let sandbox = dirs::home_dir()
+            .map(|home| home.join(".var/app/io.github.crisprintsstuff.OxyBrush/data/oxybrush"));
+        sandbox.filter(|path| path.is_dir()).or(native)
     }
 }
 

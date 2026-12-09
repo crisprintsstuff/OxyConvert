@@ -87,7 +87,7 @@ Section "Install"
     WriteRegStr HKCU "Software\Classes\.oxyaddon" "" "OxyConvert.Package"
     WriteRegStr HKCU "Software\Classes\OxyConvert.Package" "" "OxyBrush Addon Package"
     WriteRegStr HKCU "Software\Classes\OxyConvert.Package\DefaultIcon" "" "$INSTDIR\oxyconvert.exe,0"
-    WriteRegStr HKCU "Software\Classes\OxyConvert.Package\shell\open\command" "" "$\"$INSTDIR\oxyconvert.exe$\" inspect $\"%1$\""
+    WriteRegStr HKCU "Software\Classes\OxyConvert.Package\shell\open\command" "" "$\"$INSTDIR\oxyconvert.exe$\" open $\"%1$\""
     WriteRegStr HKCU "Software\Classes\OxyConvert.Package\shell\Install to OxyBrush\command" "" "$\"$INSTDIR\oxyconvert.exe$\" install $\"%1$\""
 SectionEnd
 

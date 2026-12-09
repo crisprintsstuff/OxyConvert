@@ -10,12 +10,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     env_logger::init();
     let cli = Cli::parse();
 
-    // If an explicit CLI command was requested (except Gui), run headlessly
-    if let Some(cmd) = &cli.command
-        && !matches!(cmd, Commands::Gui)
-    {
-        return run_cli(cli);
-    }
+    let initial_file = match &cli.command {
+        None | Some(Commands::Gui) => None,
+        Some(Commands::Open { input }) => Some(input.clone()),
+        _ => return run_cli(cli),
+    };
 
     // Launch egui GUI application
     let native_options = eframe::NativeOptions {
@@ -29,7 +28,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     eframe::run_native(
         "OxyConvert",
         native_options,
-        Box::new(|cc| Ok(Box::new(OxyConvertApp::new(cc)))),
+        Box::new(move |cc| {
+            let mut app = OxyConvertApp::new(cc);
+            if let Some(path) = initial_file {
+                app.load_file(path);
+            }
+            Ok(Box::new(app))
+        }),
     )
     .map_err(|e| format!("Failed to launch GUI: {e}").into())
 }
