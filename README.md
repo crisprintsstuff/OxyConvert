@@ -98,7 +98,9 @@ oxyconvert
 3. Use the tabs next to the source name to review **Python** or **WebAssembly**, the **Manifest**, and any warnings in **Report**. Drag the divider to give either pane more room.
 4. Choose **Save Package…** to export a `.oxyaddon` or **Install to OxyBrush** to use the package locally.
 
-The desktop uses OxyBrush Beta’s Sculptor theme and Inter typography. Switch to Graphite or choose a different accent in **Appearance**. [Inter font license](assets/fonts/OFL.txt)
+To install into a specific OxyBrush build, save the package and open **Plugins → Install add-on…** in that app. This works for OxyBrush Beta and gives you control when installations use different plug-in folders.
+
+The desktop uses the OxyBrush suite’s Sculptor colors and Inter typography, with rounded source and output panes and a compact conversion toolbar. Switch to Graphite or choose a different accent in **Appearance**. [Inter font license](assets/fonts/OFL.txt)
 
 ---
 
@@ -107,15 +109,18 @@ The desktop uses OxyBrush Beta’s Sculptor theme and Inter typography. Switch t
 `oxyconvert` includes a complete CLI suite suitable for build scripts, CI pipelines, and batch conversions:
 
 ### 1. Convert Scripts or ZIP Packages
-```bash
-# Convert a ZBrush ZScript to an in-process WebAssembly .oxyaddon
-oxyconvert convert path/to/plugin.txt -o plugins/my_plugin.oxyaddon --runtime wasm
 
-# Convert a Blender addon ZIP to Python runtime .oxyaddon
-oxyconvert convert path/to/blender_addon.zip -o plugins/blender_addon.oxyaddon --runtime python
+The `convert` command generates a Python add-on. To generate WebAssembly, choose that runtime in the desktop app or use the Suite API.
+
+```bash
+# Convert a ZBrush ZScript
+oxyconvert convert path/to/plugin.txt -o plugins/my_plugin.oxyaddon
+
+# Convert a Blender add-on ZIP
+oxyconvert convert path/to/blender_addon.zip -o plugins/blender_addon.oxyaddon
 
 # Specify custom metadata
-oxyconvert convert script.txt --name "Sculpt Master" --category Deformers --author "Artist"
+oxyconvert convert script.txt --name "Sculpt Master" --author "Artist"
 ```
 
 ### 2. Inspect an Existing .oxyaddon Package
@@ -178,7 +183,7 @@ Local integrations can read the endpoint and token from the discovery file. When
 ```json
 {
   "app": "OxyConvert",
-  "version": "0.1.1",
+  "version": "0.2.0",
   "endpoint": "http://127.0.0.1:8990",
   "port": 8990,
   "token": "<session-token>",
@@ -270,7 +275,7 @@ cargo build --release --target aarch64-apple-darwin
 cargo build --release --target x86_64-apple-darwin
 
 # Package universal .dmg
-packaging/macos/make_app.sh 0.1.0
+packaging/macos/make_app.sh 0.2.0
 ```
 
 ---

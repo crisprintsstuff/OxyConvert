@@ -14,45 +14,86 @@ pub fn badge_chip(ui: &mut Ui, text: &str, bg: Color32, fg: Color32) {
     let size = galley.size() + padding * 2.0;
     let (rect, _response) = ui.allocate_exact_size(size, egui::Sense::hover());
 
-    ui.painter().rect_filled(rect, CornerRadius::same(3), bg);
+    ui.painter().rect_filled(rect, CornerRadius::same(7), bg);
     ui.painter().galley(rect.min + padding, galley, fg);
 }
 
 /// A button styled as an OxyBrush primary action button.
 pub fn primary_button(ui: &mut Ui, label: &str, accent: Color32) -> Response {
-    let button = egui::Button::new(RichText::new(label).strong().color(Color32::WHITE))
-        .fill(accent.linear_multiply(0.45))
-        .stroke(Stroke::new(1.0, accent.linear_multiply(0.7)))
-        .corner_radius(CornerRadius::same(4))
-        .min_size(vec2(0.0, 22.0));
+    let fill = accent.lerp_to_gamma(Color32::WHITE, 0.08);
+    let [r, g, b, _] = egui::Rgba::from(fill).to_array();
+    let luminance = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+    let ink = if luminance > 0.179 {
+        Color32::BLACK
+    } else {
+        Color32::WHITE
+    };
+    let button = egui::Button::new(RichText::new(label).strong().color(ink))
+        .fill(fill)
+        .stroke(Stroke::NONE)
+        .corner_radius(CornerRadius::same(8))
+        .min_size(vec2(76.0, 27.0));
 
     ui.add(button)
 }
 
-/// A workspace tab with the active underline used by the desktop suite.
+/// A workspace tab with a soft accent for the selected output.
 pub(crate) fn workspace_tab(ui: &mut Ui, label: &str, active: bool) -> Response {
+    let accent = ui.visuals().selection.stroke.color;
     let text = if active {
-        RichText::new(label).strong()
+        RichText::new(label)
+            .strong()
+            .color(accent.lerp_to_gamma(ui.visuals().text_color(), 0.38))
     } else {
         RichText::new(label).weak()
     };
     let mut button = egui::Button::new(text)
         .frame(active)
-        .min_size(vec2(0.0, 25.0));
+        .corner_radius(8)
+        .min_size(vec2(0.0, 27.0));
     if active {
-        button = button.fill(ui.visuals().window_fill).stroke(Stroke::NONE);
+        button = button
+            .fill(accent.linear_multiply(0.16))
+            .stroke(Stroke::NONE);
     }
     let response = ui.add(button);
     response.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, active, label));
-    if active {
-        let rect = response.rect.shrink(2.0);
-        ui.painter().hline(
-            rect.x_range(),
-            rect.bottom(),
-            Stroke::new(2.0, ui.visuals().selection.stroke.color),
-        );
-    }
     response
+}
+
+pub(crate) fn workbench_pane(ui: &Ui) -> egui::Frame {
+    egui::Frame::new()
+        .fill(ui.visuals().extreme_bg_color)
+        .stroke(ui.visuals().widgets.noninteractive.bg_stroke)
+        .corner_radius(13)
+        .inner_margin(Margin::same(12))
+}
+
+pub(crate) fn code_pane(
+    ui: &mut Ui,
+    id: &str,
+    text: &mut String,
+    editable: bool,
+    hint: &str,
+) -> Response {
+    let height = ui.available_height().max(20.0);
+    egui::ScrollArea::vertical()
+        .id_salt(id)
+        .max_height(height)
+        .show(ui, |ui| {
+            ui.add(
+                egui::TextEdit::multiline(text)
+                    .code_editor()
+                    .frame(egui::Frame::NONE)
+                    .margin(Margin::symmetric(1, 5))
+                    .desired_width(f32::INFINITY)
+                    .min_size(vec2(0.0, height))
+                    .desired_rows(1)
+                    .hint_text(hint)
+                    .interactive(editable),
+            )
+        })
+        .inner
 }
 
 /// Draw a subtle horizontal separator with title.
