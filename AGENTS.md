@@ -88,6 +88,6 @@ cargo run -- convert <input_script_or_zip> -o <output.oxyaddon>
 
 - Follow the [release procedure](CONTRIBUTING.md#releases). Prepare versions, notes, and packaging verification on a branch, then hand the release PR and intended `v<version>` tag to the maintainer.
 - The maintainer merges the release PR, selects the merged commit on `main` for the matching tag, and publishes the GitHub release. Get explicit authorization for those actions and for any changes to existing tags, releases, or published assets.
-- Treat the current [Release Builds workflow](.github/workflows/release.yml) as publication-capable even on manual runs. The release procedure lists the safeguards it needs before it can be used to rehearse packages safely.
+- Use the [Release Builds workflow](.github/workflows/release.yml) for packaging rehearsals. Branch runs upload test artifacts. A published GitHub release is the publication trigger.
 
 When scaffolding another Oxy repository, add its own `AGENTS.md` with these branch, sign-off, verification, and maintainer release rules. Adapt the test commands and package list to the app.

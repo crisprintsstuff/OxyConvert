@@ -31,7 +31,7 @@ impl From<CliEcosystem> for SourceEcosystem {
 #[command(
     name = "oxyconvert",
     author = "OxyLabs",
-    version = "0.1.1",
+    version,
     about = "Convert ZBrush, Blender, and Nomad Sculpt plugins into .oxyaddon packages for OxyBrush",
     long_about = None
 )]
@@ -117,7 +117,7 @@ pub enum Commands {
         #[arg(short, long, default_value = "8990")]
         port: u16,
 
-        /// Optional Bearer authorization token
+        /// Bearer token to use instead of generating a session token
         #[arg(short, long)]
         token: Option<String>,
 
@@ -307,14 +307,19 @@ pub fn run_cli(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
             token,
             no_discovery,
         }) => {
+            if no_discovery && token.is_none() {
+                return Err("--no-discovery requires --token".into());
+            }
             println!("Starting OxyConvert Suite API & MCP server...");
             let _server = crate::api::start_server(port, token, !no_discovery)
                 .map_err(|e| format!("Failed to start API server: {e}"))?;
             println!("✓ Server listening at: {}", _server.endpoint);
-            println!(
-                "  Discovery file:    {}",
-                crate::api::discovery_file_path().display()
-            );
+            if !no_discovery {
+                println!(
+                    "  Discovery file:    {}",
+                    crate::api::discovery_file_path().display()
+                );
+            }
             println!("  REST Endpoints:");
             println!("    GET  /api/v1/status");
             println!("    POST /api/v1/detect");

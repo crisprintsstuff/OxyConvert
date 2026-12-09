@@ -35,18 +35,14 @@ cargo test
 ## Local Operation
 
 - Keep local conversions and installation free of telemetry and outbound network access. Keep the Suite API and MCP on `127.0.0.1`, require a session token, and keep discovery credentials on the local machine.
-- Background services require explicit opt-in. The desktop currently starts the Suite API automatically. Aligning startup with the suite requires making the desktop service opt-in and keeping the explicit `oxyconvert api` command available for local integrations.
+- Background services require explicit opt-in. Start the local Suite API through the Suite menu or the explicit `oxyconvert api` command. Keep both entry points usable by local integrations.
 
 ## Releases
 
 1. Prepare a release PR from `main`. Use [semantic versioning](https://semver.org/), update `Cargo.toml` and `Cargo.lock` together, record user-facing changes in `CHANGELOG.md`, and write the release notes in `docs/releases/v<version>.md`. Update the README when the release changes the download or usage instructions.
-2. Verify CI and rehearse the supported packages. OxyConvert ships a Windows NSIS installer and portable ZIP, a Linux x86-64 tarball, and a universal macOS DMG. Check the package names and contents, smoke-test installation or launch on the relevant platforms, and hand the maintainer the PR, verification results, and intended tag.
-3. The maintainer merges the PR and publishes the GitHub release using a matching `v<version>` tag targeting the merged commit on `main`. Mark prerelease versions as prereleases. Include the notes in the GitHub release description while the current workflow requires manual notes. Leave existing tags, releases, and published assets to the maintainer.
+2. Verify CI and rehearse the packages with the [Release Builds workflow](.github/workflows/release.yml). Run it manually on the branch or use its PR checks when packaging changes. It uploads the Windows NSIS installer, Windows portable ZIP, Linux x86-64 tarball, universal macOS DMG, and `SHA256SUMS.txt` as test artifacts. Smoke-test installation or launch and hand the maintainer the PR, results, and intended tag.
+3. The maintainer merges the PR and publishes the GitHub release using a matching `v<version>` tag targeting the merged commit on `main`. Mark prerelease versions as prereleases. The workflow checks the tag and notes against that commit before building. It fills a blank description from the checked-in release notes. Leave existing tags, releases, and published assets to the maintainer.
 4. Confirm the published release has the expected notes, packages, and `SHA256SUMS.txt`. Check that the asset names and checksums match the tagged version. For prereleases, prepare a tester announcement for the maintainer with the download link, main changes, and what to test.
-
-The current [Release Builds workflow](.github/workflows/release.yml) can publish assets on a tag push, release publication, or manual dispatch. Use GitHub Releases to select the new tag and target commit in one operation. Check Actions for duplicate runs on the same tag. Rehearse packaging on a branch using local build and packaging commands until the workflow can produce test artifacts without publishing.
-
-To bring the workflow in line with the suite, gate publication on the maintainer's published release, validate that the tag matches `Cargo.toml`, make branch rehearsals artifact-only, and attach the checked-in notes when the maintainer leaves the release description empty.
 
 ## Licensing
 

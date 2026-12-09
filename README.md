@@ -91,12 +91,12 @@ oxyconvert gui
 oxyconvert
 ```
 
-1. Click **Open Source Script / Zip** or drag-and-drop a `.txt`, `.zsc`, `.py`, or `.zip` file into the editor.
-2. Select target **Runtime Mode**:
+1. Click **Open…** or drop a supported script, archive, or `.oxyaddon` into the window.
+2. Choose a **Runtime** for conversion.
    - `WebAssembly (WASM)` for in-process high-speed mesh transforms and native UI controls.
    - `Python` for high-level scripting, filesystem actions, and companion bridges.
-3. Review the generated `.oxyaddon` manifest, `.wat` code, and logs in the right panel.
-4. Click **Convert & Save Package** to build a `.oxyaddon` archive, or click **Install Directly into OxyBrush** for immediate testing in OxyBrush.
+3. Review **Python** or **WebAssembly**, the **Manifest**, and any warnings in **Report**. Drag the divider to give either pane more room.
+4. Choose **Save Package…** to export a `.oxyaddon` or **Install to OxyBrush** to use the package locally.
 
 ---
 
@@ -161,18 +161,25 @@ oxyconvert spec
 
 OxyConvert provides a pure safe-Rust loopback API server (`127.0.0.1`) that allows sibling creative suite applications—including [**OxyLauncher**](https://github.com/crisprintsstuff/OxyLauncher), [**OxyBrush**](https://github.com/crisprintsstuff/OxyBrush), **OxyTools**, **OxyPixel**, and **OxyChar**—to communicate, detect ecosystems, convert scripts, inspect packages, and deploy plugins on the fly.
 
-### Auto-Discovery File
-When OxyConvert starts (either via GUI or `oxyconvert api`), it writes an active session discovery file:
-- **Linux/macOS:** `~/.local/share/OxyLabs/oxyconvert-api.json`
-- **Windows:** `%LOCALAPPDATA%\OxyLabs\oxyconvert-api.json`
+### Start a local session
+
+In the desktop app, choose **Suite → Start Local API**. Use **Stop Local API** to end the session. From a terminal, `oxyconvert api` starts the same service. The service binds to `127.0.0.1` and requires a bearer token. OxyConvert generates a new token when you start a session unless you provide one with `--token`.
+
+Local integrations can read the endpoint and token from the discovery file. When using `--no-discovery`, provide `--token` and pass it directly to your client. Existing HTTP, JSON-RPC, and MCP clients can send the token in the `Authorization: Bearer …` header. The Rust client reads it automatically when you use `OxcClient::discover()`.
+
+### Discovery file
+
+- Linux uses `~/.local/share/OxyLabs/oxyconvert-api.json` or the equivalent under `$XDG_DATA_HOME`.
+- macOS uses `~/Library/Application Support/OxyLabs/oxyconvert-api.json`.
+- Windows uses `%LOCALAPPDATA%\OxyLabs\oxyconvert-api.json`.
 
 ```json
 {
   "app": "OxyConvert",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "endpoint": "http://127.0.0.1:8990",
   "port": 8990,
-  "token": null,
+  "token": "<session-token>",
   "pid": 12345,
   "started_at_secs": 1731110000
 }
@@ -221,7 +228,7 @@ println!("Transpiled into plugin: {:?}", result.manifest.unwrap().id);
 ## Building from Source
 
 ### Prerequisites
-- [Rust 1.88+](https://www.rust-lang.org/) (pinned in `rust-toolchain.toml`).
+- Use the [Rust toolchain](https://www.rust-lang.org/) pinned in `rust-toolchain.toml`.
 
 ```bash
 # Clone the repository

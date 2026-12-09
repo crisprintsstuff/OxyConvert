@@ -1,6 +1,6 @@
 //! Lightweight pure safe Rust HTTP & JSON-RPC / MCP loopback server for OxyConvert.
 
-use crate::api::discovery::{remove_discovery, write_discovery};
+use crate::api::discovery::{remove_session_discovery, write_discovery};
 use crate::api::types::*;
 use crate::converters::wasm::PluginRuntime;
 use crate::converters::{ConversionOptions, convert_script, detect_ecosystem};
@@ -24,6 +24,7 @@ pub struct ServerHandle {
     pub endpoint: String,
     pub port: u16,
     pub token: Option<String>,
+    discovery_path: Option<PathBuf>,
     stop_flag: Arc<AtomicBool>,
     thread: Option<JoinHandle<()>>,
 }
@@ -35,7 +36,9 @@ impl ServerHandle {
         if let Some(t) = self.thread.take() {
             let _ = t.join();
         }
-        remove_discovery();
+        if let Some(path) = self.discovery_path.take() {
+            remove_session_discovery(&path, &self.endpoint, self.token.as_deref());
+        }
     }
 }
 
@@ -51,6 +54,18 @@ pub fn start_server(
     token: Option<String>,
     write_discovery_file: bool,
 ) -> Result<ServerHandle, String> {
+    let token = match token {
+        Some(token) if !token.is_empty() && token.bytes().all(|byte| byte.is_ascii_graphic()) => {
+            token
+        }
+        Some(_) => return Err("API token must contain printable ASCII without spaces".into()),
+        None => {
+            let mut bytes = [0u8; 32];
+            getrandom::fill(&mut bytes)
+                .map_err(|e| format!("could not generate API token: {e}"))?;
+            base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(bytes)
+        }
+    };
     let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, port))
         .map_err(|e| format!("could not bind 127.0.0.1:{port}: {e}"))?;
     listener.set_nonblocking(true).map_err(|e| e.to_string())?;
@@ -66,12 +81,6 @@ pub fn start_server(
     let actual_port = addr.port();
     let endpoint = format!("http://127.0.0.1:{actual_port}");
 
-    if write_discovery_file
-        && let Err(e) = write_discovery(&endpoint, actual_port, token.as_deref())
-    {
-        log::warn!("Could not write discovery file: {e}");
-    }
-
     let stop_flag = Arc::new(AtomicBool::new(false));
     let stop_thread = Arc::clone(&stop_flag);
     let token_thread = token.clone();
@@ -83,18 +92,26 @@ pub fn start_server(
         })
         .map_err(|e| e.to_string())?;
 
-    log::info!("OxyConvert Suite API listening on {endpoint}");
-
-    Ok(ServerHandle {
+    let mut server = ServerHandle {
         endpoint,
         port: actual_port,
-        token,
+        token: Some(token),
+        discovery_path: None,
         stop_flag,
         thread: Some(thread),
-    })
+    };
+    if write_discovery_file {
+        server.discovery_path = Some(write_discovery(
+            &server.endpoint,
+            server.port,
+            server.token.as_deref(),
+        )?);
+    }
+    log::info!("OxyConvert Suite API listening on {}", server.endpoint);
+    Ok(server)
 }
 
-fn accept_loop(listener: TcpListener, token: Option<String>, stop: Arc<AtomicBool>) {
+fn accept_loop(listener: TcpListener, token: String, stop: Arc<AtomicBool>) {
     while !stop.load(Ordering::Relaxed) {
         match listener.accept() {
             Ok((stream, peer)) => {
@@ -102,8 +119,7 @@ fn accept_loop(listener: TcpListener, token: Option<String>, stop: Arc<AtomicBoo
                     continue;
                 }
                 let _ = stream.set_nonblocking(false);
-                let token_ref = token.as_deref();
-                handle_http_connection(stream, token_ref);
+                handle_http_connection(stream, &token);
             }
             Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
                 std::thread::sleep(Duration::from_millis(25));
@@ -113,7 +129,7 @@ fn accept_loop(listener: TcpListener, token: Option<String>, stop: Arc<AtomicBoo
     }
 }
 
-fn handle_http_connection(mut stream: TcpStream, required_token: Option<&str>) {
+fn handle_http_connection(mut stream: TcpStream, required_token: &str) {
     let _ = stream.set_read_timeout(Some(Duration::from_secs(10)));
     let mut reader = BufReader::new(&stream);
 
@@ -171,10 +187,7 @@ fn handle_http_connection(mut stream: TcpStream, required_token: Option<&str>) {
         return;
     }
 
-    // Token check if configured
-    if let Some(req_tok) = required_token
-        && auth_token.as_deref() != Some(req_tok)
-    {
+    if auth_token.as_deref() != Some(required_token) {
         let body = r#"{"error":"unauthorized","message":"invalid or missing auth token"}"#;
         let response = format!(
             "HTTP/1.1 401 Unauthorized\r\n\
