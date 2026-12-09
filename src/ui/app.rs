@@ -2,6 +2,7 @@
 
 use crate::converters::blender::convert_blender_zip;
 use crate::converters::detect_zip_ecosystem;
+use crate::converters::wasm::{PluginRuntime, WasmPluginDefinition};
 use crate::converters::zbrush::{convert_zbrush_zip, convert_zbrush_zsc};
 use crate::converters::{ConversionOptions, ConversionResult, convert_script, detect_ecosystem};
 use crate::package::bundle::AddonPackage;
@@ -10,11 +11,15 @@ use crate::package::installer::{
 };
 use crate::package::manifest::{AddonCategory, AddonManifest, SourceEcosystem};
 use crate::ui::file_dialog::InAppFileDialog;
-use crate::ui::theme::{AccentPreset, ThemePreset, apply_oxy_theme};
-use crate::ui::widgets::{self, primary_button, section_header};
+use crate::ui::theme::{
+    AccentPreset, FONT_LICENSE, ThemePreset, apply_oxy_theme, install_ui_style,
+};
+use crate::ui::widgets::{self, primary_button};
 use egui::{Color32, Margin, RichText, Ui, vec2};
 use std::fs;
 use std::path::PathBuf;
+use std::thread::JoinHandle;
+use std::time::Duration;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RightTab {
@@ -23,6 +28,13 @@ pub enum RightTab {
     Manifest,
     Report,
     InstalledManager,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum InputKind {
+    Text,
+    Archive,
+    Package,
 }
 
 pub struct OxyConvertApp {
@@ -36,17 +48,19 @@ pub struct OxyConvertApp {
     pub source_code: String,
     pub selected_ecosystem: SourceEcosystem,
     pub auto_detect: bool,
+    input_kind: InputKind,
 
     // Converted result
     pub conversion: Option<ConversionResult>,
     pub extra_files: std::collections::BTreeMap<String, Vec<u8>>,
+    package_icon: Option<Vec<u8>>,
 
     // Manifest edit state
     pub manifest_draft: AddonManifest,
     pub raw_manifest_mode: bool,
     pub raw_manifest_text: String,
 
-    pub runtime_mode: crate::converters::wasm::PluginRuntime,
+    pub runtime_mode: PluginRuntime,
 
     // UI state
     pub right_tab: RightTab,
@@ -61,6 +75,7 @@ pub struct OxyConvertApp {
 
     // Suite API loopback server
     pub api_server: Option<crate::api::ServerHandle>,
+    api_shutdown: Option<JoinHandle<()>>,
 }
 
 impl Default for OxyConvertApp {
@@ -71,19 +86,21 @@ impl Default for OxyConvertApp {
         let manifest_text = serde_json::to_string_pretty(&res.manifest).unwrap_or_default();
 
         let mut app = Self {
-            theme: ThemePreset::Graphite,
+            theme: ThemePreset::default(),
             accent: AccentPreset::ClayOrange,
             source_path: None,
             source_path_input: String::new(),
             source_code: default_source,
             selected_ecosystem: detected,
             auto_detect: true,
+            input_kind: InputKind::Text,
             conversion: Some(res.clone()),
             extra_files: std::collections::BTreeMap::new(),
+            package_icon: None,
             manifest_draft: res.manifest,
             raw_manifest_mode: false,
             raw_manifest_text: manifest_text,
-            runtime_mode: crate::converters::wasm::PluginRuntime::Python,
+            runtime_mode: PluginRuntime::Python,
             right_tab: RightTab::PythonCode,
             status_message: "Ready. Loaded example ZBrush script.".to_string(),
             is_error_status: false,
@@ -91,9 +108,8 @@ impl Default for OxyConvertApp {
             show_spec_dialog: false,
             file_dialog: InAppFileDialog::default(),
             installed_addons: Vec::new(),
-            api_server: crate::api::start_server(8990, None, true)
-                .or_else(|_| crate::api::start_server(0, None, true))
-                .ok(),
+            api_server: None,
+            api_shutdown: None,
         };
 
         app.refresh_installed();
@@ -102,7 +118,8 @@ impl Default for OxyConvertApp {
 }
 
 impl OxyConvertApp {
-    pub fn new(_cc: &eframe::CreationContext<'_>) -> Self {
+    pub fn new(cc: &eframe::CreationContext<'_>) -> Self {
+        install_ui_style(&cc.egui_ctx);
         Self::default()
     }
 
@@ -112,7 +129,40 @@ impl OxyConvertApp {
         }
     }
 
+    fn set_status(&mut self, message: impl Into<String>, error: bool) {
+        self.status_message = message.into();
+        self.is_error_status = error;
+    }
+
+    fn can_convert(&self) -> bool {
+        match self.input_kind {
+            InputKind::Text => !self.source_code.trim().is_empty(),
+            InputKind::Archive => true,
+            InputKind::Package => false,
+        }
+    }
+
+    fn select_runtime_preview(&mut self) {
+        self.right_tab = match self.runtime_mode {
+            PluginRuntime::Python => RightTab::PythonCode,
+            PluginRuntime::Wasm => RightTab::WasmCode,
+        };
+    }
+
     pub fn trigger_conversion(&mut self) {
+        if self.input_kind != InputKind::Text {
+            if self.input_kind == InputKind::Archive
+                && let Some(path) = self.source_path.clone()
+            {
+                self.load_file(path);
+            }
+            return;
+        }
+        if !self.can_convert() {
+            self.conversion = None;
+            self.set_status("Open a script or enter source code to convert.", false);
+            return;
+        }
         let ecosystem = if self.auto_detect {
             let filename = self
                 .source_path
@@ -136,311 +186,337 @@ impl OxyConvertApp {
         if !self.manifest_draft.author.is_empty() && self.manifest_draft.author != "Unknown" {
             options.addon_author = Some(self.manifest_draft.author.clone());
         }
-
-        let res = convert_script(&self.source_code, ecosystem, &options);
-        self.raw_manifest_text = serde_json::to_string_pretty(&res.manifest).unwrap_or_default();
-        self.manifest_draft = res.manifest.clone();
-
-        let count = res.mapped_calls.len();
-        self.status_message = format!(
-            "Converted {} script to .oxyaddon (mapped {} operations).",
-            ecosystem.display_name(),
-            count
-        );
-        self.is_error_status = false;
-        self.conversion = Some(res);
+        let result = convert_script(&self.source_code, ecosystem, &options);
+        self.accept_conversion(result);
     }
 
-    /// Load any supported file: .oxyaddon, .zip, or text script (.txt, .zsc, .py, .js, .json).
+    fn accept_conversion(&mut self, result: ConversionResult) {
+        self.set_status(
+            format!(
+                "{} · {} mapped operations · {} warnings",
+                result.manifest.name,
+                result.mapped_calls.len(),
+                result.warnings.len()
+            ),
+            false,
+        );
+        self.selected_ecosystem = result.source_ecosystem;
+        self.manifest_draft = result.manifest.clone();
+        self.raw_manifest_text = serde_json::to_string_pretty(&result.manifest).unwrap_or_default();
+        self.conversion = Some(result);
+    }
+
+    fn set_text_source(&mut self, path: Option<PathBuf>, source: String, name: Option<String>) {
+        self.source_path_input = path
+            .as_ref()
+            .map(|path| path.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        self.source_path = path;
+        self.source_code = source;
+        self.input_kind = InputKind::Text;
+        self.extra_files.clear();
+        self.package_icon = None;
+        self.raw_manifest_mode = false;
+        self.raw_manifest_text.clear();
+        self.manifest_draft = AddonManifest::default();
+        if let Some(name) = name {
+            self.manifest_draft.name = name;
+        }
+        self.select_runtime_preview();
+        self.trigger_conversion();
+    }
+
+    fn load_example(&mut self, source: String, name: &str) {
+        self.auto_detect = true;
+        self.set_text_source(None, source, Some(name.into()));
+    }
+
+    fn accept_archive(
+        &mut self,
+        path: PathBuf,
+        result: ConversionResult,
+        extra_files: std::collections::BTreeMap<String, Vec<u8>>,
+    ) {
+        self.source_path = Some(path);
+        self.input_kind = InputKind::Archive;
+        self.source_code = result.python_code.clone();
+        self.extra_files = extra_files;
+        self.package_icon = None;
+        self.raw_manifest_mode = false;
+        self.accept_conversion(result);
+        self.select_runtime_preview();
+    }
+
+    fn accept_package(&mut self, path: PathBuf, package: AddonPackage) {
+        let wasm_definition = package.wat_script.map(|wat_code| {
+            let mut definition = WasmPluginDefinition::from_source(&wat_code, &package.manifest);
+            definition.wat_code = wat_code;
+            definition
+        });
+        let result = ConversionResult {
+            source_ecosystem: package.manifest.source_ecosystem,
+            manifest: package.manifest,
+            python_code: package.main_script,
+            wasm_definition,
+            warnings: Vec::new(),
+            mapped_calls: Vec::new(),
+        };
+        self.runtime_mode = if result.wasm_definition.is_some() {
+            PluginRuntime::Wasm
+        } else {
+            PluginRuntime::Python
+        };
+        self.accept_archive(path, result, package.extra_files);
+        self.input_kind = InputKind::Package;
+        self.package_icon = package.icon_png;
+        self.set_status(format!("Opened {}", self.manifest_draft.name), false);
+    }
+
+    /// Load a supported package, archive, or source script.
     pub fn load_file(&mut self, path: PathBuf) {
         self.source_path_input = path.to_string_lossy().into_owned();
-
         if !path.exists() {
-            self.status_message = format!("File does not exist: {}", path.display());
-            self.is_error_status = true;
+            self.set_status(format!("File does not exist: {}", path.display()), true);
             return;
         }
 
         let ext = path
             .extension()
-            .and_then(|e| e.to_str())
-            .unwrap_or("")
-            .to_lowercase();
-
-        // 1. Direct .oxyaddon archive import
+            .and_then(|ext| ext.to_str())
+            .unwrap_or_default()
+            .to_ascii_lowercase();
+        let options = ConversionOptions {
+            runtime: self.runtime_mode,
+            ..Default::default()
+        };
         if ext == "oxyaddon" || (path.is_dir() && path.join("manifest.json").is_file()) {
             match AddonPackage::open(&path) {
-                Ok(pkg) => {
-                    self.source_path = Some(path.clone());
-                    self.source_code = pkg.main_script.clone();
-                    self.extra_files = pkg.extra_files.clone();
-                    self.manifest_draft = pkg.manifest.clone();
-                    self.raw_manifest_text =
-                        serde_json::to_string_pretty(&pkg.manifest).unwrap_or_default();
-                    self.selected_ecosystem = pkg.manifest.source_ecosystem;
-                    let wasm_def = pkg.wat_script.map(|w| {
-                        crate::converters::wasm::WasmPluginDefinition::from_source(
-                            &w,
-                            &pkg.manifest,
-                        )
-                    });
-                    self.conversion = Some(ConversionResult {
-                        manifest: pkg.manifest.clone(),
-                        python_code: pkg.main_script,
-                        wasm_definition: wasm_def,
-                        warnings: Vec::new(),
-                        mapped_calls: vec!["Opened native .oxyaddon package".into()],
-                        source_ecosystem: pkg.manifest.source_ecosystem,
-                    });
-                    self.status_message = format!(
-                        "Successfully imported .oxyaddon package: '{}' ({})",
-                        pkg.manifest.name, pkg.manifest.id
-                    );
-                    self.is_error_status = false;
-                }
-                Err(e) => {
-                    self.status_message = format!("Failed to open .oxyaddon package: {e}");
-                    self.is_error_status = true;
-                }
+                Ok(package) => self.accept_package(path, package),
+                Err(error) => self.set_status(format!("Could not open package: {error}"), true),
             }
-            return;
-        }
-
-        // 2. Generic .zip package: check if ZBrush, Blender, Nomad, or Native
-        if ext == "zip" {
-            let options = ConversionOptions::default();
-            let eco = detect_zip_ecosystem(&path);
-            match eco {
-                SourceEcosystem::Zbrush => match convert_zbrush_zip(&path, &options) {
-                    Ok((res, extra)) => {
-                        self.source_path = Some(path.clone());
-                        self.source_code = res.python_code.clone();
-                        self.extra_files = extra;
-                        self.manifest_draft = res.manifest.clone();
-                        self.raw_manifest_text =
-                            serde_json::to_string_pretty(&res.manifest).unwrap_or_default();
-                        self.selected_ecosystem = SourceEcosystem::Zbrush;
-                        self.status_message = format!(
-                            "Successfully converted ZBrush zip plugin: '{}' (bundled {} companion assets)",
-                            res.manifest.name,
-                            self.extra_files.len()
-                        );
-                        self.is_error_status = false;
-                        self.conversion = Some(res);
-                    }
-                    Err(e) => {
-                        self.status_message = format!("Failed to convert ZBrush zip: {e}");
-                        self.is_error_status = true;
-                    }
-                },
-                SourceEcosystem::Blender => match convert_blender_zip(&path, &options) {
-                    Ok(res) => {
-                        self.source_path = Some(path.clone());
-                        self.source_code = res.python_code.clone();
-                        self.extra_files.clear();
-                        self.manifest_draft = res.manifest.clone();
-                        self.raw_manifest_text =
-                            serde_json::to_string_pretty(&res.manifest).unwrap_or_default();
-                        self.selected_ecosystem = SourceEcosystem::Blender;
-                        self.status_message = format!(
-                            "Successfully converted Blender zip addon: '{}'",
-                            res.manifest.name
-                        );
-                        self.is_error_status = false;
-                        self.conversion = Some(res);
-                    }
-                    Err(e) => {
-                        self.status_message = format!("Failed to convert Blender zip: {e}");
-                        self.is_error_status = true;
-                    }
-                },
+        } else if ext == "zip" {
+            let ecosystem = detect_zip_ecosystem(&path);
+            let result = match ecosystem {
+                SourceEcosystem::Blender => {
+                    convert_blender_zip(&path, &options).map(|result| (result, Default::default()))
+                }
+                SourceEcosystem::Zbrush => convert_zbrush_zip(&path, &options),
                 _ => {
-                    // Try AddonPackage or ZBrush fallback
-                    if let Ok(pkg) = AddonPackage::open(&path) {
-                        self.source_path = Some(path.clone());
-                        self.source_code = pkg.main_script.clone();
-                        self.extra_files = pkg.extra_files.clone();
-                        self.manifest_draft = pkg.manifest.clone();
-                        self.raw_manifest_text =
-                            serde_json::to_string_pretty(&pkg.manifest).unwrap_or_default();
-                        self.selected_ecosystem = pkg.manifest.source_ecosystem;
-                        self.status_message = format!("Opened package: '{}'", pkg.manifest.name);
-                        self.is_error_status = false;
-                        let wasm_def = pkg.wat_script.map(|w| {
-                            crate::converters::wasm::WasmPluginDefinition::from_source(
-                                &w,
-                                &pkg.manifest,
-                            )
-                        });
-                        self.conversion = Some(ConversionResult {
-                            manifest: pkg.manifest,
-                            python_code: pkg.main_script,
-                            wasm_definition: wasm_def,
-                            warnings: Vec::new(),
-                            mapped_calls: vec!["Opened package".into()],
-                            source_ecosystem: SourceEcosystem::Native,
-                        });
-                    } else if let Ok((res, extra)) = convert_zbrush_zip(&path, &options) {
-                        self.source_path = Some(path.clone());
-                        self.source_code = res.python_code.clone();
-                        self.extra_files = extra;
-                        self.manifest_draft = res.manifest.clone();
-                        self.raw_manifest_text =
-                            serde_json::to_string_pretty(&res.manifest).unwrap_or_default();
-                        self.selected_ecosystem = SourceEcosystem::Zbrush;
-                        self.status_message =
-                            format!("Converted ZBrush archive: '{}'", res.manifest.name);
-                        self.is_error_status = false;
-                        self.conversion = Some(res);
-                    } else {
-                        self.status_message =
-                            "Could not parse zip archive. No supported plugin files found inside."
-                                .into();
-                        self.is_error_status = true;
+                    if let Ok(package) = AddonPackage::open(&path) {
+                        self.accept_package(path, package);
+                        return;
                     }
+                    convert_zbrush_zip(&path, &options)
                 }
+            };
+            match result {
+                Ok((result, assets)) => self.accept_archive(path, result, assets),
+                Err(error) => self.set_status(format!("Could not convert archive: {error}"), true),
             }
-            return;
-        }
-
-        // 3. Compiled ZBrush binary (.zsc)
-        if ext == "zsc" {
-            let filename = path
-                .file_name()
-                .and_then(|n| n.to_str())
-                .unwrap_or("plugin.zsc");
+        } else {
             match fs::read(&path) {
+                Ok(bytes) if ext == "zsc" => {
+                    let name = path
+                        .file_name()
+                        .and_then(|name| name.to_str())
+                        .unwrap_or("plugin.zsc");
+                    let result = convert_zbrush_zsc(&bytes, name, &options);
+                    self.accept_archive(path, result, Default::default());
+                }
                 Ok(bytes) => {
-                    let options = ConversionOptions::default();
-                    let res = convert_zbrush_zsc(&bytes, filename, &options);
-                    self.source_path = Some(path.clone());
-                    self.source_code = res.python_code.clone();
-                    self.extra_files.clear();
-                    self.manifest_draft = res.manifest.clone();
-                    self.raw_manifest_text =
-                        serde_json::to_string_pretty(&res.manifest).unwrap_or_default();
-                    self.selected_ecosystem = SourceEcosystem::Zbrush;
-                    self.status_message = format!(
-                        "Converted compiled ZBrush plugin (.zsc): '{}'",
-                        res.manifest.name
+                    let name = path
+                        .file_stem()
+                        .and_then(|stem| stem.to_str())
+                        .map(format_clean_name);
+                    self.set_text_source(
+                        Some(path),
+                        String::from_utf8_lossy(&bytes).into_owned(),
+                        name,
                     );
-                    self.is_error_status = false;
-                    self.conversion = Some(res);
                 }
-                Err(e) => {
-                    self.status_message = format!("Failed to read .zsc file: {e}");
-                    self.is_error_status = true;
-                }
-            }
-            return;
-        }
-
-        // 4. Regular script (.txt, .py, .js, .json)
-        match fs::read(&path) {
-            Ok(bytes) => {
-                let content = String::from_utf8_lossy(&bytes).into_owned();
-                self.source_path = Some(path.clone());
-                self.source_code = content;
-
-                // Reset manifest draft name/author so trigger_conversion derives unique info from new file
-                if let Some(stem) = path.file_stem().and_then(|s| s.to_str()) {
-                    let formatted = format_clean_name(stem);
-                    self.manifest_draft.name = formatted;
-                    self.manifest_draft.id.clear();
-                }
-
-                self.trigger_conversion();
-                self.status_message = format!("Successfully imported {}", path.display());
-                self.is_error_status = false;
-            }
-            Err(e) => {
-                self.status_message = format!("Failed to read file: {e}");
-                self.is_error_status = true;
+                Err(error) => self.set_status(format!("Could not read source: {error}"), true),
             }
         }
     }
 
-    pub fn save_oxyaddon(&mut self, target_path: PathBuf) {
-        let Some(res) = &self.conversion else {
-            self.status_message = "No converted addon to save.".into();
-            self.is_error_status = true;
-            return;
-        };
-
+    fn current_package(&self) -> Result<AddonPackage, String> {
+        let result = self
+            .conversion
+            .as_ref()
+            .ok_or("Convert a source before exporting.")?;
         let manifest = if self.raw_manifest_mode {
-            match serde_json::from_str::<AddonManifest>(&self.raw_manifest_text) {
-                Ok(m) => m,
-                Err(e) => {
-                    self.status_message = format!("Manifest JSON error: {e}");
-                    self.is_error_status = true;
-                    return;
-                }
-            }
+            serde_json::from_str::<AddonManifest>(&self.raw_manifest_text)
+                .map_err(|error| format!("Manifest JSON error: {error}"))?
         } else {
             self.manifest_draft.clone()
         };
-
-        let mut package = AddonPackage::new(manifest, &res.python_code);
-        if self.runtime_mode == crate::converters::wasm::PluginRuntime::Wasm
-            && let Some(def) = &res.wasm_definition
-        {
-            package.wat_script = Some(def.wat_code.clone());
-        }
+        let mut package = AddonPackage::new(manifest, &result.python_code);
+        package.wat_script = result
+            .wasm_definition
+            .as_ref()
+            .map(|def| def.wat_code.clone());
+        package.icon_png = self.package_icon.clone();
         package.extra_files = self.extra_files.clone();
-        match package.save_to_archive(&target_path) {
-            Ok(()) => {
-                self.status_message = format!("Saved package to {}", target_path.display());
-                self.is_error_status = false;
-            }
-            Err(e) => {
-                self.status_message = format!("Failed to save package: {e}");
-                self.is_error_status = true;
-            }
+        Ok(package)
+    }
+
+    pub fn save_oxyaddon(&mut self, target_path: PathBuf) {
+        if let Ok(target) = target_path.canonicalize()
+            && self
+                .source_path
+                .as_ref()
+                .and_then(|source| source.canonicalize().ok())
+                == Some(target)
+        {
+            self.set_status("Choose a different filename to preserve the source.", true);
+            return;
+        }
+        let result = self.current_package().and_then(|package| {
+            package
+                .save_to_archive(&target_path)
+                .map_err(|error| error.to_string())
+        });
+        match result {
+            Ok(()) => self.set_status(format!("Saved {}", target_path.display()), false),
+            Err(error) => self.set_status(format!("Could not save package: {error}"), true),
         }
     }
 
     pub fn install_to_oxybrush(&mut self) {
-        let Some(res) = &self.conversion else {
-            self.status_message = "No converted addon to install.".into();
-            self.is_error_status = true;
-            return;
-        };
-
-        let manifest = if self.raw_manifest_mode {
-            match serde_json::from_str::<AddonManifest>(&self.raw_manifest_text) {
-                Ok(m) => m,
-                Err(e) => {
-                    self.status_message = format!("Manifest JSON error: {e}");
-                    self.is_error_status = true;
-                    return;
-                }
-            }
-        } else {
-            self.manifest_draft.clone()
-        };
-
-        let mut package = AddonPackage::new(manifest, &res.python_code);
-        if self.runtime_mode == crate::converters::wasm::PluginRuntime::Wasm
-            && let Some(def) = &res.wasm_definition
-        {
-            package.wat_script = Some(def.wat_code.clone());
-        }
-        package.extra_files = self.extra_files.clone();
-        match install_addon(&package, false, true) {
-            Ok(p) => {
-                self.status_message = format!(
-                    "Successfully installed '{}' to OxyBrush at {}",
-                    package.manifest.name,
-                    p.display()
-                );
-                self.is_error_status = false;
+        let result = self.current_package().and_then(|package| {
+            install_addon(&package, false, true).map_err(|error| error.to_string())
+        });
+        match result {
+            Ok(path) => {
+                self.set_status(format!("Installed to {}", path.display()), false);
                 self.refresh_installed();
                 self.right_tab = RightTab::InstalledManager;
             }
-            Err(e) => {
-                self.status_message = format!("Installation failed: {e}");
-                self.is_error_status = true;
+            Err(error) => self.set_status(format!("Installation failed: {error}"), true),
+        }
+    }
+
+    fn start_local_api(&mut self) {
+        match crate::api::start_server(8990, None, true)
+            .or_else(|_| crate::api::start_server(0, None, true))
+        {
+            Ok(server) => {
+                self.set_status(format!("Local API started at {}", server.endpoint), false);
+                self.api_server = Some(server);
             }
+            Err(error) => self.set_status(format!("Could not start local API: {error}"), true),
+        }
+    }
+
+    fn stop_local_api(&mut self) {
+        if let Some(server) = self.api_server.take() {
+            self.api_shutdown = Some(std::thread::spawn(move || drop(server)));
+            self.set_status("Stopping local API…", false);
+        }
+    }
+
+    fn render_workspace_bar(&mut self, ui: &mut Ui) {
+        let warnings = self
+            .conversion
+            .as_ref()
+            .map_or(0, |result| result.warnings.len());
+        let report = if warnings == 0 {
+            "Report".into()
+        } else {
+            format!("Report ({warnings})")
+        };
+        let tabs = [
+            (RightTab::PythonCode, "Python"),
+            (RightTab::WasmCode, "WebAssembly"),
+            (RightTab::Manifest, "Manifest"),
+            (RightTab::Report, report.as_str()),
+            (RightTab::InstalledManager, "Installed"),
+        ];
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            for (tab, label) in tabs.into_iter().rev() {
+                if widgets::workspace_tab(ui, label, self.right_tab == tab).clicked() {
+                    self.right_tab = tab;
+                }
+            }
+            ui.separator();
+            ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                let current_source = self
+                    .source_path
+                    .as_deref()
+                    .and_then(|path| path.file_name())
+                    .map(|name| name.to_string_lossy());
+                let label = current_source
+                    .as_deref()
+                    .unwrap_or(if self.source_code.is_empty() {
+                        "No source"
+                    } else {
+                        "Untitled"
+                    });
+                let source = egui::Frame::new()
+                    .fill(ui.visuals().faint_bg_color)
+                    .corner_radius(4)
+                    .inner_margin(Margin::symmetric(9, 3))
+                    .show(ui, |ui| ui.add(egui::Label::new(label).truncate()));
+                source.inner.on_hover_text(label);
+                if !self.source_code.is_empty() || self.source_path.is_some() {
+                    let rect = source.response.rect.shrink(2.0);
+                    ui.painter().vline(
+                        rect.left(),
+                        rect.y_range(),
+                        egui::Stroke::new(2.0, self.accent.color()),
+                    );
+                }
+            });
+        });
+    }
+
+    fn render_source_header(&mut self, ui: &mut Ui) {
+        let row_size = vec2(ui.available_width(), ui.spacing().interact_size.y);
+        ui.allocate_ui_with_layout(
+            row_size,
+            egui::Layout::right_to_left(egui::Align::Center),
+            |ui| {
+                if ui
+                    .add_enabled(
+                        self.source_path.is_some() || !self.source_code.is_empty(),
+                        egui::Button::new("Clear"),
+                    )
+                    .clicked()
+                {
+                    self.set_text_source(None, String::new(), None);
+                }
+                ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                    ui.strong("Source");
+                    if self.conversion.is_some() {
+                        let ecosystem = self.selected_ecosystem.display_name();
+                        ui.add(egui::Label::new(RichText::new(ecosystem).weak()).truncate())
+                            .on_hover_text(ecosystem);
+                    }
+                });
+            },
+        );
+        ui.horizontal(|ui| {
+            let path_edit = ui.add(
+                egui::TextEdit::singleline(&mut self.source_path_input)
+                    .desired_width((ui.available_width() - 60.0).max(64.0))
+                    .hint_text("Enter a path or drop a file"),
+            );
+            if (path_edit.lost_focus() && ui.input(|input| input.key_pressed(egui::Key::Enter)))
+                || ui.button("Load").clicked()
+            {
+                let path = self.source_path_input.trim();
+                if !path.is_empty() {
+                    self.load_file(PathBuf::from(path));
+                }
+            }
+        });
+    }
+}
+
+impl Drop for OxyConvertApp {
+    fn drop(&mut self) {
+        if let Some(shutdown) = self.api_shutdown.take() {
+            let _ = shutdown.join();
         }
     }
 }
@@ -449,6 +525,14 @@ impl eframe::App for OxyConvertApp {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
         apply_oxy_theme(&ctx, self.theme, self.accent);
+        if let Some(shutdown) = &self.api_shutdown {
+            if shutdown.is_finished() {
+                self.api_shutdown = None;
+                self.set_status("Local API stopped", false);
+            } else {
+                ctx.request_repaint_after(Duration::from_millis(100));
+            }
+        }
 
         // Handle Drag & Drop files directly onto the window
         ctx.input(|i| {
@@ -458,18 +542,15 @@ impl eframe::App for OxyConvertApp {
                     self.load_file(path.to_path_buf());
                 } else if let Ok(bytes) = dropped.bytes() {
                     let text = String::from_utf8_lossy(&bytes).into_owned();
-                    self.source_code = text;
-                    self.source_path = None;
-                    self.trigger_conversion();
+                    self.set_text_source(None, text, None);
                 }
             }
         });
 
-        // Top menu bar (OxyBrush style: File, Convert, View/Appearance, Help)
         egui::Panel::top("menu_bar").show(ui, |ui| {
             egui::MenuBar::new().ui(ui, |ui| {
                 ui.menu_button("File", |ui| {
-                    if ui.button("Open / Import…\tCtrl+O").clicked() {
+                    if ui.button("Open…").clicked() {
                         self.file_dialog = InAppFileDialog::open_file();
                         ui.close();
                     }
@@ -487,80 +568,85 @@ impl eframe::App for OxyConvertApp {
                     }
 
                     ui.menu_button("Load Example", |ui| {
-                        if ui.button("ZBrush: Dynamesh & Decimate").clicked() {
-                            self.source_code = sample_zbrush_script();
-                            self.source_path = None;
-                            self.source_path_input = "example:zbrush".into();
-                            self.manifest_draft.name = "Dynamesh Decimate".into();
-                            self.manifest_draft.id.clear();
-                            self.trigger_conversion();
+                        if ui.button("ZBrush script").clicked() {
+                            self.load_example(sample_zbrush_script(), "Sculpt and Decimate");
                             ui.close();
                         }
-                        if ui.button("Blender: Sculpt Remesh Tool").clicked() {
-                            self.source_code = sample_blender_script();
-                            self.source_path = None;
-                            self.source_path_input = "example:blender".into();
-                            self.manifest_draft.name = "Quick Sculpt Remesh".into();
-                            self.manifest_draft.id.clear();
-                            self.trigger_conversion();
+                        if ui.button("Blender add-on").clicked() {
+                            self.load_example(sample_blender_script(), "Quick Sculpt Remesh");
                             ui.close();
                         }
-                        if ui.button("Nomad: Organic Remesh Pass").clicked() {
-                            self.source_code = sample_nomad_script();
-                            self.source_path = None;
-                            self.source_path_input = "example:nomad_js".into();
-                            self.manifest_draft.name = "Nomad Organic Sculpt Pass".into();
-                            self.manifest_draft.id.clear();
-                            self.trigger_conversion();
+                        if ui.button("Nomad script").clicked() {
+                            self.load_example(sample_nomad_script(), "Nomad Organic Sculpt Pass");
                             ui.close();
                         }
-                        if ui.button("Nomad: Heavy Clay Preset").clicked() {
-                            self.source_code = sample_nomad_json();
-                            self.source_path = None;
-                            self.source_path_input = "example:nomad_json".into();
-                            self.manifest_draft.name = "Heavy Clay Tool".into();
-                            self.manifest_draft.id.clear();
-                            self.trigger_conversion();
+                        if ui.button("Nomad preset").clicked() {
+                            self.load_example(sample_nomad_json(), "Heavy Clay Tool");
                             ui.close();
                         }
                     });
 
                     ui.separator();
-                    if ui.button("Save .oxyaddon Package As…\tCtrl+S").clicked() {
+                    if ui
+                        .add_enabled(
+                            self.conversion.is_some(),
+                            egui::Button::new("Save Package As…"),
+                        )
+                        .clicked()
+                    {
                         let stem = self.manifest_draft.safe_stem();
                         self.file_dialog = InAppFileDialog::save_file(&format!("{stem}.oxyaddon"));
                         ui.close();
                     }
 
-                    if ui.button("Install to OxyBrush\tCtrl+I").clicked() {
+                    if ui
+                        .add_enabled(
+                            self.conversion.is_some(),
+                            egui::Button::new("Install to OxyBrush"),
+                        )
+                        .clicked()
+                    {
                         self.install_to_oxybrush();
                         ui.close();
                     }
 
                     ui.separator();
-                    if ui.button("Quit\tCtrl+Q").clicked() {
+                    if ui.button("Quit").clicked() {
                         ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
                     }
                 });
 
                 ui.menu_button("Convert", |ui| {
-                    if ui.button("Convert Now\tF5").clicked() {
+                    if ui
+                        .add_enabled(self.can_convert(), egui::Button::new("Convert Now"))
+                        .clicked()
+                    {
                         self.trigger_conversion();
                         ui.close();
                     }
-                    ui.checkbox(&mut self.auto_detect, "Auto-detect ecosystem");
-                    ui.separator();
-                    ui.label(RichText::new("Force Ecosystem").weak());
-                    for eco in SourceEcosystem::ALL {
+                    ui.add_enabled_ui(self.input_kind == InputKind::Text, |ui| {
                         if ui
-                            .selectable_value(&mut self.selected_ecosystem, eco, eco.display_name())
-                            .clicked()
+                            .checkbox(&mut self.auto_detect, "Auto-detect ecosystem")
+                            .changed()
                         {
-                            self.auto_detect = false;
                             self.trigger_conversion();
-                            ui.close();
                         }
-                    }
+                        ui.separator();
+                        for eco in SourceEcosystem::ALL {
+                            if ui
+                                .selectable_value(
+                                    &mut self.selected_ecosystem,
+                                    eco,
+                                    eco.display_name(),
+                                )
+                                .clicked()
+                            {
+                                self.auto_detect = false;
+                                self.trigger_conversion();
+                                ui.close();
+                            }
+                        }
+                    });
                 });
 
                 ui.menu_button("Appearance", |ui| {
@@ -590,34 +676,27 @@ impl eframe::App for OxyConvertApp {
                 });
 
                 ui.menu_button("Suite", |ui| {
-                    if let Some(srv) = &self.api_server {
-                        ui.label(RichText::new("OxyLabs Suite API Server").strong());
-                        ui.label(
-                            RichText::new(format!("Endpoint: {}", srv.endpoint))
-                                .monospace()
-                                .small(),
-                        );
-                        if ui.button("📋 Copy API URL").clicked() {
-                            ui.ctx().copy_text(srv.endpoint.clone());
-                            self.status_message =
-                                format!("Copied API URL {} to clipboard", srv.endpoint);
+                    if let Some(server) = &self.api_server {
+                        ui.monospace(&server.endpoint);
+                        if ui.button("Copy API URL").clicked() {
+                            ui.ctx().copy_text(server.endpoint.clone());
+                            self.set_status("Copied API URL", false);
                             ui.close();
                         }
-                    } else {
-                        ui.label(RichText::new("API Server: Inactive").weak());
-                        if ui.button("Start Loopback API").clicked() {
-                            self.api_server = crate::api::start_server(8990, None, true).ok();
+                        if ui.button("Stop Local API").clicked() {
+                            self.stop_local_api();
                             ui.close();
                         }
+                    } else if self.api_shutdown.is_some() {
+                        ui.label("Stopping local API…");
+                    } else if ui
+                        .button("Start Local API")
+                        .on_hover_text("Allow authenticated connections from apps on this computer")
+                        .clicked()
+                    {
+                        self.start_local_api();
+                        ui.close();
                     }
-                    ui.separator();
-                    ui.label(
-                        RichText::new(
-                            "Connected Suite Apps: OxyBrush, OxyLauncher, OxyPixel, OxyChar",
-                        )
-                        .weak()
-                        .small(),
-                    );
                 });
 
                 ui.menu_button("Help", |ui| {
@@ -630,84 +709,72 @@ impl eframe::App for OxyConvertApp {
                         ui.close();
                     }
                 });
-
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    ui.label(
-                        RichText::new("OxyConvert 0.1.1")
-                            .color(Color32::from_gray(130))
-                            .small(),
-                    );
-                });
             });
         });
 
-        // Bottom status bar
         egui::Panel::bottom("status_bar").show(ui, |ui| {
-            ui.horizontal(|ui| {
-                let status_color = if self.is_error_status {
-                    Color32::from_rgb(255, 100, 100)
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                let (api_state, api_hint) = if let Some(server) = &self.api_server {
+                    ("Local API on", server.endpoint.as_str())
+                } else if self.api_shutdown.is_some() {
+                    (
+                        "Local API stopping…",
+                        "The service is finishing its current request.",
+                    )
                 } else {
-                    Color32::from_gray(190)
+                    ("Local API off", "Open Suite to start a local session.")
                 };
-                ui.label(RichText::new(&self.status_message).color(status_color));
+                ui.label(RichText::new(api_state).weak())
+                    .on_hover_text(api_hint);
+                ui.separator();
 
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if let Some(srv) = &self.api_server {
-                        ui.label(
-                            RichText::new(format!("● Suite API: {}", srv.endpoint))
-                                .color(Color32::from_rgb(80, 220, 120))
-                                .small(),
-                        );
-                        ui.separator();
-                    }
-
-                    if let Some(dir) = oxybrush_plugins_dir() {
-                        let exists = dir.exists();
-                        let dot = if exists { "●" } else { "○" };
-                        let dot_col = if exists {
-                            Color32::from_rgb(80, 220, 120)
-                        } else {
-                            Color32::from_rgb(220, 180, 80)
-                        };
-                        ui.label(
-                            RichText::new(format!("{dot} OxyBrush Plugins: {}", dir.display()))
-                                .color(dot_col)
-                                .small(),
-                        );
-                    } else {
-                        ui.label(RichText::new("OxyBrush Plugins: Not found").weak().small());
-                    }
+                let status_color = if self.is_error_status {
+                    ui.visuals().error_fg_color
+                } else {
+                    ui.visuals().text_color()
+                };
+                ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                    ui.add(
+                        egui::Label::new(RichText::new(&self.status_message).color(status_color))
+                            .truncate(),
+                    )
+                    .on_hover_text(&self.status_message);
                 });
             });
         });
 
-        // Top toolbar (matching OxyBrush toolbar layout and spacing)
+        egui::Panel::top("workspaces")
+            .frame(
+                egui::Frame::new()
+                    .fill(ui.visuals().panel_fill)
+                    .inner_margin(Margin::symmetric(6, 2)),
+            )
+            .show(ui, |ui| self.render_workspace_bar(ui));
+
         egui::Panel::top("toolbar")
             .frame(
                 egui::Frame::new()
-                    .fill(ui.style().visuals.panel_fill)
-                    .inner_margin(Margin::symmetric(10, 6)),
+                    .fill(ui.visuals().panel_fill)
+                    .inner_margin(Margin::symmetric(6, 3)),
             )
             .show(ui, |ui| {
-                ui.horizontal(|ui| {
-                    if ui
-                        .button("Open / Import…")
-                        .on_hover_text("Open or import a script, .zsc, or .zip archive")
-                        .clicked()
-                    {
+                ui.horizontal_wrapped(|ui| {
+                    if ui.button("Open…").clicked() {
                         self.file_dialog = InAppFileDialog::open_file();
                     }
 
-                    if primary_button(ui, "Convert to .oxyaddon", self.accent.color())
-                        .on_hover_text("Transpile active script to OxyBrush Python SDK addon")
-                        .clicked()
-                    {
+                    let convert = ui.add_enabled_ui(self.can_convert(), |ui| {
+                        primary_button(ui, "Convert", self.accent.color())
+                    });
+                    if convert.inner.clicked() {
                         self.trigger_conversion();
                     }
 
                     if ui
-                        .button("Save Package…")
-                        .on_hover_text("Save converted addon to .oxyaddon archive file")
+                        .add_enabled(
+                            self.conversion.is_some(),
+                            egui::Button::new("Save Package…"),
+                        )
                         .clicked()
                     {
                         let stem = self.manifest_draft.safe_stem();
@@ -715,9 +782,9 @@ impl eframe::App for OxyConvertApp {
                     }
 
                     if ui
-                        .button("Install to OxyBrush")
-                        .on_hover_text(
-                            "Deploy addon directly to your local OxyBrush plugins folder",
+                        .add_enabled(
+                            self.conversion.is_some(),
+                            egui::Button::new("Install to OxyBrush"),
                         )
                         .clicked()
                     {
@@ -725,192 +792,77 @@ impl eframe::App for OxyConvertApp {
                     }
 
                     ui.separator();
-                    ui.label(RichText::new("Target Runtime:").weak());
-                    let prev_runtime = self.runtime_mode;
-                    egui::ComboBox::from_id_salt("runtime_select")
-                        .selected_text(self.runtime_mode.badge())
-                        .show_ui(ui, |ui| {
-                            for r in crate::converters::wasm::PluginRuntime::ALL {
-                                ui.selectable_value(&mut self.runtime_mode, r, r.display_name());
-                            }
-                        });
-                    if prev_runtime != self.runtime_mode {
-                        self.trigger_conversion();
-                        if self.runtime_mode == crate::converters::wasm::PluginRuntime::Wasm {
-                            self.right_tab = RightTab::WasmCode;
-                        }
-                    }
-
-                    ui.separator();
-                    ui.label(RichText::new("Ecosystem:").weak());
-                    ui.checkbox(&mut self.auto_detect, "Auto");
-
-                    if !self.auto_detect {
-                        egui::ComboBox::from_id_salt("ecosystem_select")
-                            .selected_text(self.selected_ecosystem.display_name())
+                    ui.label("Runtime");
+                    let previous = self.runtime_mode;
+                    ui.add_enabled_ui(self.input_kind != InputKind::Package, |ui| {
+                        egui::ComboBox::from_id_salt("runtime_select")
+                            .selected_text(match self.runtime_mode {
+                                PluginRuntime::Python => "Python",
+                                PluginRuntime::Wasm => "WebAssembly",
+                            })
                             .show_ui(ui, |ui| {
-                                for eco in SourceEcosystem::ALL {
-                                    if ui
-                                        .selectable_value(
-                                            &mut self.selected_ecosystem,
-                                            eco,
-                                            eco.display_name(),
-                                        )
-                                        .clicked()
-                                    {
-                                        self.trigger_conversion();
-                                    }
+                                for runtime in PluginRuntime::ALL {
+                                    ui.selectable_value(
+                                        &mut self.runtime_mode,
+                                        runtime,
+                                        runtime.display_name(),
+                                    );
                                 }
                             });
-                    } else {
-                        widgets::badge_chip(
-                            ui,
-                            &format!(
-                                "{} {}",
-                                self.selected_ecosystem.icon(),
-                                self.selected_ecosystem.display_name()
-                            ),
-                            Color32::from_gray(40),
-                            self.accent.color(),
-                        );
-                    }
-                });
-
-                // Path input & quick loader bar
-                ui.add_space(4.0);
-                ui.horizontal(|ui| {
-                    ui.label(RichText::new("File:").weak());
-                    let path_edit = ui.add(
-                        egui::TextEdit::singleline(&mut self.source_path_input)
-                            .desired_width(ui.available_width() - 250.0)
-                            .hint_text("Drop script/addon file here or enter file path…"),
-                    );
-                    if (path_edit.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)))
-                        || ui.button("Load").clicked()
-                    {
-                        let p = PathBuf::from(self.source_path_input.trim());
-                        self.load_file(p);
+                    });
+                    if previous != self.runtime_mode {
+                        self.trigger_conversion();
+                        if self.is_error_status {
+                            self.runtime_mode = previous;
+                        } else {
+                            self.select_runtime_preview();
+                        }
                     }
 
                     ui.separator();
-                    ui.label(RichText::new("Presets:").weak());
-                    if ui.button("ZBrush").clicked() {
-                        self.source_code = sample_zbrush_script();
-                        self.source_path = None;
-                        self.source_path_input = "example:zbrush".into();
-                        self.manifest_draft.name = "Dynamesh Decimate".into();
-                        self.manifest_draft.id.clear();
-                        self.trigger_conversion();
-                    }
-                    if ui.button("Blender").clicked() {
-                        self.source_code = sample_blender_script();
-                        self.source_path = None;
-                        self.source_path_input = "example:blender".into();
-                        self.manifest_draft.name = "Quick Sculpt Remesh".into();
-                        self.manifest_draft.id.clear();
-                        self.trigger_conversion();
-                    }
-                    if ui.button("Nomad").clicked() {
-                        self.source_code = sample_nomad_script();
-                        self.source_path = None;
-                        self.source_path_input = "example:nomad_js".into();
-                        self.manifest_draft.name = "Nomad Organic Sculpt Pass".into();
-                        self.manifest_draft.id.clear();
+                    if self.input_kind == InputKind::Text
+                        && ui.checkbox(&mut self.auto_detect, "Auto-detect").changed()
+                    {
                         self.trigger_conversion();
                     }
                 });
             });
 
-        // Central dual-pane split view
-        egui::CentralPanel::default().show(ui, |ui| {
-            let total_width = ui.available_width();
-            let left_width = (total_width * 0.48).max(280.0);
+        let width = ui.available_width();
+        egui::Panel::left("source_panel")
+            .default_size(width * 0.45)
+            .min_size(260.0)
+            .max_size((width - 310.0).max(260.0))
+            .show(ui, |ui| {
+                self.render_source_header(ui);
 
-            ui.horizontal(|ui| {
-                // LEFT PANE: Source Script Editor
-                ui.vertical(|ui| {
-                    ui.set_width(left_width);
-                    section_header(ui, "Source Script / Plugin", self.accent.color());
-
-                    ui.horizontal(|ui| {
-                        if let Some(p) = &self.source_path {
-                            ui.label(
-                                RichText::new(p.file_name().unwrap().to_string_lossy()).strong(),
-                            );
-                        } else {
-                            ui.label(RichText::new("(Unsaved buffer / Example)").weak());
+                let editable = self.input_kind == InputKind::Text;
+                if !editable {
+                    ui.label(RichText::new("Imported contents · read only").weak());
+                }
+                egui::ScrollArea::vertical()
+                    .id_salt("source_scroll")
+                    .max_height((ui.available_height() - 8.0).max(0.0))
+                    .show(ui, |ui| {
+                        let editor = egui::TextEdit::multiline(&mut self.source_code)
+                            .font(egui::TextStyle::Monospace)
+                            .desired_width(f32::INFINITY)
+                            .desired_rows(24)
+                            .hint_text("Paste a script or open a supported file")
+                            .interactive(editable)
+                            .code_editor();
+                        if ui.add(editor).changed() {
+                            self.trigger_conversion();
                         }
-
-                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            ui.label(format!("{} lines", self.source_code.lines().count()));
-                            if ui.button("📋 Clear").clicked() {
-                                self.source_code.clear();
-                                self.source_path = None;
-                            }
-                        });
                     });
-
-                    ui.add_space(4.0);
-                    egui::ScrollArea::vertical()
-                        .id_salt("source_scroll")
-                        .max_height(ui.available_height() - 8.0)
-                        .show(ui, |ui| {
-                            let text_edit = egui::TextEdit::multiline(&mut self.source_code)
-                                .font(egui::TextStyle::Monospace)
-                                .desired_width(f32::INFINITY)
-                                .desired_rows(30)
-                                .code_editor();
-                            if ui.add(text_edit).changed() {
-                                self.trigger_conversion();
-                            }
-                        });
-                });
-
-                ui.separator();
-
-                // RIGHT PANE: .oxyaddon Studio & Diagnostics
-                ui.vertical(|ui| {
-                    ui.set_width(ui.available_width());
-
-                    ui.horizontal(|ui| {
-                        ui.selectable_value(
-                            &mut self.right_tab,
-                            RightTab::PythonCode,
-                            "🐍 main.py",
-                        );
-                        ui.selectable_value(
-                            &mut self.right_tab,
-                            RightTab::WasmCode,
-                            "⚡ plugin.wat (Wasm)",
-                        );
-                        ui.selectable_value(
-                            &mut self.right_tab,
-                            RightTab::Manifest,
-                            "📋 manifest.json",
-                        );
-                        ui.selectable_value(
-                            &mut self.right_tab,
-                            RightTab::Report,
-                            "📊 Translation Report",
-                        );
-                        ui.selectable_value(
-                            &mut self.right_tab,
-                            RightTab::InstalledManager,
-                            format!("📦 OxyBrush Addons ({})", self.installed_addons.len()),
-                        );
-                    });
-
-                    ui.add_space(4.0);
-
-                    match self.right_tab {
-                        RightTab::PythonCode => self.render_python_code_view(ui),
-                        RightTab::WasmCode => self.render_wasm_code_view(ui),
-                        RightTab::Manifest => self.render_manifest_view(ui),
-                        RightTab::Report => self.render_report_view(ui),
-                        RightTab::InstalledManager => self.render_installed_manager(ui),
-                    }
-                });
             });
+
+        egui::CentralPanel::default().show(ui, |ui| match self.right_tab {
+            RightTab::PythonCode => self.render_python_code_view(ui),
+            RightTab::WasmCode => self.render_wasm_code_view(ui),
+            RightTab::Manifest => self.render_manifest_view(ui),
+            RightTab::Report => self.render_report_view(ui),
+            RightTab::InstalledManager => self.render_installed_manager(ui),
         });
 
         // In-App File Browser Dialog Modal
@@ -932,11 +884,13 @@ impl eframe::App for OxyConvertApp {
                 .open(&mut show_about)
                 .show(&ctx, |ui| {
                     ui.heading("OxyConvert");
-                    ui.label("Universal Addon & Plugin Converter for the Oxy Ecosystem.");
-                    ui.add_space(6.0);
-                    ui.label("Transpiles scripts from ZBrush, Blender, and Nomad Sculpt into self-contained .oxyaddon packages running on the OxyBrush Python SDK.");
-                    ui.add_space(8.0);
-                    ui.label("Built with Rust & egui.");
+                    ui.label(concat!("Version ", env!("CARGO_PKG_VERSION")));
+                    ui.label("Convert scripts into Python and WebAssembly add-ons for OxyBrush.");
+                    ui.collapsing("Inter font license", |ui| {
+                        egui::ScrollArea::vertical()
+                            .max_height(180.0)
+                            .show(ui, |ui| ui.add(egui::Label::new(FONT_LICENSE).wrap()));
+                    });
                     ui.add_space(8.0);
                     if ui.button("Close").clicked() {
                         close_about = true;
@@ -975,9 +929,9 @@ impl OxyConvertApp {
     fn render_python_code_view(&mut self, ui: &mut Ui) {
         if let Some(res) = &mut self.conversion {
             ui.horizontal(|ui| {
-                ui.label(RichText::new("Target Python Code (OxyBrush SDK):").strong());
+                ui.label(RichText::new("Python output").strong());
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if ui.button("📋 Copy Code").clicked() {
+                    if ui.button("Copy code").clicked() {
                         ui.ctx().copy_text(res.python_code.clone());
                         self.status_message = "Copied Python code to clipboard!".into();
                     }
@@ -1005,9 +959,9 @@ impl OxyConvertApp {
         if let Some(res) = &mut self.conversion {
             if let Some(wasm_def) = &mut res.wasm_definition {
                 ui.horizontal(|ui| {
-                    ui.label(RichText::new("Target WebAssembly Text (plugin.wat):").strong());
+                    ui.label(RichText::new("WebAssembly text").strong());
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if ui.button("📋 Copy WAT").clicked() {
+                        if ui.button("Copy WAT").clicked() {
                             ui.ctx().copy_text(wasm_def.wat_code.clone());
                             self.status_message = "Copied WebAssembly text to clipboard!".into();
                         }
@@ -1029,10 +983,14 @@ impl OxyConvertApp {
             } else {
                 ui.vertical_centered(|ui| {
                     ui.add_space(30.0);
-                    ui.label("WebAssembly code is generated when 'Target Runtime' is set to WebAssembly.");
-                    if ui.button("⚡ Generate WebAssembly Plugin").clicked() {
-                        self.runtime_mode = crate::converters::wasm::PluginRuntime::Wasm;
+                    ui.label("This output has no WebAssembly code.");
+                    if self.can_convert() && ui.button("Generate WebAssembly").clicked() {
+                        let previous = self.runtime_mode;
+                        self.runtime_mode = PluginRuntime::Wasm;
                         self.trigger_conversion();
+                        if self.is_error_status {
+                            self.runtime_mode = previous;
+                        }
                     }
                 });
             }
@@ -1311,5 +1269,74 @@ fn format_clean_name(stem: &str) -> String {
         "Custom Addon".into()
     } else {
         words.join(" ")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn desktop_opens_without_an_api_session() {
+        let app = OxyConvertApp::default();
+        assert!(app.api_server.is_none());
+        assert!(app.api_shutdown.is_none());
+        assert!(app.conversion.is_some());
+    }
+
+    #[test]
+    fn replacing_and_clearing_source_resets_previous_package_state() {
+        let mut app = OxyConvertApp::default();
+        app.extra_files
+            .insert("assets/old.txt".into(), vec![1, 2, 3]);
+        app.manifest_draft.author = "Previous author".into();
+        app.raw_manifest_mode = true;
+
+        app.load_example(sample_blender_script(), "New add-on");
+        let package = app.current_package().expect("new package");
+        assert!(package.extra_files.is_empty());
+        assert_ne!(package.manifest.author, "Previous author");
+        assert_eq!(package.manifest.name, "New add-on");
+        assert!(!app.raw_manifest_mode);
+
+        app.set_text_source(None, String::new(), None);
+        assert!(!app.can_convert());
+        assert!(app.current_package().is_err());
+        assert!(app.source_path_input.is_empty());
+    }
+
+    #[test]
+    fn imported_wasm_package_preserves_its_runtime_and_companion_files() {
+        let mut app = OxyConvertApp::default();
+        let mut package = app.current_package().unwrap();
+        let wat = "(module)".to_owned();
+        package.wat_script = Some(wat.clone());
+        package.icon_png = Some(vec![1, 2, 3]);
+        package
+            .extra_files
+            .insert("assets/sample.txt".into(), vec![4, 5, 6]);
+        package.extra_files.insert(
+            "plugin.json".into(),
+            br#"{"commands":[{"id":"sample","label":"Sample command"}]}"#.to_vec(),
+        );
+        let package = AddonPackage::from_reader(std::io::Cursor::new(package.to_bytes().unwrap()))
+            .expect("open original package");
+
+        app.accept_package(PathBuf::from("example.oxyaddon"), package);
+        assert_eq!(app.runtime_mode, PluginRuntime::Wasm);
+        assert_eq!(app.right_tab, RightTab::WasmCode);
+        assert!(!app.can_convert());
+
+        app.manifest_draft.name = "Renamed add-on".into();
+        let output = app.current_package().expect("repack imported add-on");
+        let output = AddonPackage::from_reader(std::io::Cursor::new(output.to_bytes().unwrap()))
+            .expect("reopen repacked add-on");
+        assert_eq!(output.wat_script.as_deref(), Some(wat.as_str()));
+        assert_eq!(output.icon_png, Some(vec![1, 2, 3]));
+        assert_eq!(output.extra_files["assets/sample.txt"], vec![4, 5, 6]);
+        let native: serde_json::Value =
+            serde_json::from_slice(&output.extra_files["plugin.json"]).unwrap();
+        assert_eq!(native["commands"][0]["id"], "sample");
+        assert_eq!(native["name"], "Renamed add-on");
     }
 }

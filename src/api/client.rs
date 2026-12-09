@@ -22,6 +22,10 @@ impl OxcClient {
             .trim_start_matches("http://")
             .trim_start_matches("https://");
         let (host, port_str) = stripped.split_once(':').unwrap_or((stripped, "8990"));
+        if !matches!(host, "127.0.0.1" | "localhost") {
+            return Err("OxyConvert API endpoints must use loopback".into());
+        }
+        let host = "127.0.0.1";
         let port = port_str
             .trim_end_matches('/')
             .parse::<u16>()
@@ -105,7 +109,7 @@ impl OxcClient {
     }
 
     fn raw_http(&self, method: &str, path: &str, body: &[u8]) -> Result<Vec<u8>, String> {
-        let addr = format!("{}:{}", self.host, self.port);
+        let addr = format!("127.0.0.1:{}", self.port);
         let mut stream = TcpStream::connect(&addr)
             .map_err(|e| format!("could not connect to OxyConvert API at {addr}: {e}"))?;
         stream.set_read_timeout(Some(Duration::from_secs(15))).ok();

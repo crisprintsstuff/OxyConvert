@@ -22,7 +22,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         viewport: egui::ViewportBuilder::default()
             .with_inner_size([1150.0, 740.0])
             .with_min_inner_size([800.0, 520.0])
-            .with_title("OxyConvert — Universal Addon Studio"),
+            .with_title("OxyConvert"),
         ..Default::default()
     };
 

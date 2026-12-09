@@ -140,9 +140,7 @@ impl AddonPackage {
         let main_script = String::from_utf8(script_bytes)
             .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
 
-        let wat_bytes = files
-            .remove("plugin.wat")
-            .or_else(|| files.remove("plugin.wasm"));
+        let wat_bytes = files.remove("plugin.wat");
         let wat_script = wat_bytes.and_then(|b| String::from_utf8(b).ok());
 
         let icon_png = files.remove("icon.png");
@@ -227,15 +225,8 @@ impl AddonPackage {
             .unix_permissions(0o644);
 
         // 1. Write plugin.json (native OxyBrush manifest)
-        let plugin_json_content = if let Some(wat) = &self.wat_script {
-            let def =
-                crate::converters::wasm::WasmPluginDefinition::from_source(wat, &self.manifest);
-            def.to_plugin_json(&self.manifest.safe_stem())
-        } else {
-            self.manifest.to_plugin_json()
-        };
         zip.start_file(PLUGIN_JSON_FILENAME, options)?;
-        zip.write_all(plugin_json_content.as_bytes())?;
+        zip.write_all(&self.native_manifest()?)?;
 
         // 1b. Write manifest.json (extended OxyConvert manifest)
         zip.start_file(MANIFEST_FILENAME, options)?;
@@ -259,7 +250,7 @@ impl AddonPackage {
         }
 
         // 4. Write any extra files
-        for (rel_path, content) in &self.extra_files {
+        for (rel_path, content) in self.companion_files() {
             zip.start_file(rel_path, options)?;
             zip.write_all(content)?;
         }
@@ -274,14 +265,7 @@ impl AddonPackage {
         fs::create_dir_all(d)?;
 
         // plugin.json (native OxyBrush manifest)
-        let plugin_json_content = if let Some(wat) = &self.wat_script {
-            let def =
-                crate::converters::wasm::WasmPluginDefinition::from_source(wat, &self.manifest);
-            def.to_plugin_json(&self.manifest.safe_stem())
-        } else {
-            self.manifest.to_plugin_json()
-        };
-        fs::write(d.join(PLUGIN_JSON_FILENAME), plugin_json_content)?;
+        fs::write(d.join(PLUGIN_JSON_FILENAME), self.native_manifest()?)?;
 
         // manifest.json
         let manifest_json = serde_json::to_string_pretty(&self.manifest)?;
@@ -305,7 +289,7 @@ impl AddonPackage {
         }
 
         // extra files
-        for (rel, bytes) in &self.extra_files {
+        for (rel, bytes) in self.companion_files() {
             let out_file = d.join(rel);
             if let Some(p) = out_file.parent() {
                 fs::create_dir_all(p)?;
@@ -314,6 +298,49 @@ impl AddonPackage {
         }
 
         Ok(())
+    }
+
+    fn native_manifest(&self) -> Result<Vec<u8>, BundleError> {
+        if let Some(bytes) = self.extra_files.get(PLUGIN_JSON_FILENAME) {
+            let mut fields: serde_json::Map<String, serde_json::Value> =
+                serde_json::from_slice(bytes)?;
+            fields.insert("id".into(), self.manifest.safe_stem().into());
+            fields.insert("name".into(), self.manifest.name.clone().into());
+            fields.insert("version".into(), self.manifest.version.clone().into());
+            fields.insert(
+                "description".into(),
+                self.manifest.description.clone().into(),
+            );
+            if fields.get("kind").and_then(serde_json::Value::as_str) == Some("python") {
+                fields.insert("entry".into(), self.manifest.entry_point.clone().into());
+                fields.insert("author".into(), self.manifest.author.clone().into());
+                fields.insert(
+                    "category".into(),
+                    self.manifest.category.display_name().into(),
+                );
+            }
+            return Ok(serde_json::to_vec_pretty(&fields)?);
+        }
+
+        let json = if let Some(wat) = &self.wat_script {
+            let definition =
+                crate::converters::wasm::WasmPluginDefinition::from_source(wat, &self.manifest);
+            definition.to_plugin_json(&self.manifest.safe_stem())
+        } else {
+            self.manifest.to_plugin_json()
+        };
+        Ok(json.into_bytes())
+    }
+
+    fn companion_files(&self) -> impl Iterator<Item = (&str, &[u8])> {
+        self.extra_files.iter().filter_map(|(path, bytes)| {
+            let path = path.as_str();
+            let written_separately = matches!(path, MANIFEST_FILENAME | PLUGIN_JSON_FILENAME)
+                || path == self.manifest.entry_point
+                || (path == "plugin.wat" && self.wat_script.is_some())
+                || (path == "icon.png" && self.icon_png.is_some());
+            (!written_separately).then_some((path, bytes.as_slice()))
+        })
     }
 }
 

@@ -28,7 +28,9 @@ impl FileFilter {
 
     pub fn display_name(&self) -> &'static str {
         match self {
-            Self::AllSupported => "All Supported (*.txt, *.py, *.js, *.json, *.oxyaddon, *.zip)",
+            Self::AllSupported => {
+                "All Supported (*.txt, *.zsc, *.py, *.js, *.json, *.oxyaddon, *.zip)"
+            }
             Self::ZScript => "ZBrush ZScript (*.txt, *.zsc)",
             Self::Blender => "Blender Python (*.py, *.zip)",
             Self::Nomad => "Nomad Sculpt (*.js, *.json)",

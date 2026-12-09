@@ -30,6 +30,19 @@ mod tests {
         assert_eq!(read.port, port);
         assert_eq!(read.token.as_deref(), token);
 
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            assert_eq!(path.metadata().unwrap().permissions().mode() & 0o777, 0o600);
+        }
+
+        let mut older = start_server(0, None, true).expect("start first local session");
+        let mut newer = start_server(0, None, true).expect("start second local session");
+        assert_ne!(older.token, newer.token);
+        older.stop();
+        assert_eq!(read_discovery().unwrap().endpoint, newer.endpoint);
+        assert!(OxcClient::discover().unwrap().status().is_ok());
+        newer.stop();
         remove_discovery();
         assert!(!path.exists());
     }
@@ -38,7 +51,9 @@ mod tests {
     fn test_api_server_client_roundtrip() {
         // Bind on port 0 for ephemeral port allocation in test
         let mut server = start_server(0, None, false).expect("start test server");
-        let client = OxcClient::new(&server.endpoint, None).expect("create client");
+        let client = OxcClient::new(&server.endpoint, server.token.clone()).expect("create client");
+        let unauthenticated = OxcClient::new(&server.endpoint, None).unwrap();
+        assert!(unauthenticated.status().unwrap_err().contains("401"));
 
         // 1. Status test
         let status = client.status().expect("status call");
