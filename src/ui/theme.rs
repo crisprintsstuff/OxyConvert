@@ -1,11 +1,16 @@
 //! Visual theme system matching OxyBrush.
 
-use egui::{Color32, Stroke, Visuals};
+use egui::{Color32, FontData, FontDefinitions, FontFamily, FontId, Stroke, TextStyle, Visuals};
 use serde::{Deserialize, Serialize};
+use std::sync::Arc;
+
+const HEADING_FONT: &str = "Inter SemiBold";
+pub(crate) const FONT_LICENSE: &str = include_str!("../../assets/fonts/OFL.txt");
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub enum ThemePreset {
     #[default]
+    Sculptor,
     Graphite,
     ZBrushClassic,
     Charcoal,
@@ -15,7 +20,8 @@ pub enum ThemePreset {
 }
 
 impl ThemePreset {
-    pub const ALL: [ThemePreset; 6] = [
+    pub const ALL: [ThemePreset; 7] = [
+        ThemePreset::Sculptor,
         ThemePreset::Graphite,
         ThemePreset::ZBrushClassic,
         ThemePreset::Charcoal,
@@ -26,7 +32,8 @@ impl ThemePreset {
 
     pub fn display_name(&self) -> &'static str {
         match self {
-            Self::Graphite => "Default Studio (Graphite)",
+            Self::Sculptor => "Sculptor (Clay & Charcoal)",
+            Self::Graphite => "Graphite (Neutral Dark)",
             Self::ZBrushClassic => "ZBrush Classic",
             Self::Charcoal => "Charcoal",
             Self::Slate => "Slate Blue",
@@ -67,7 +74,7 @@ impl AccentPreset {
 
     pub fn display_name(&self) -> &'static str {
         match self {
-            Self::ClayOrange => "Clay Orange (OxyBrush)",
+            Self::ClayOrange => "Terracotta (Clay)",
             Self::ZBrushClassicOrange => "ZBrush Orange",
             Self::SculptTeal => "Sculpt Teal",
             Self::Gold => "Amber Gold",
@@ -76,12 +83,43 @@ impl AccentPreset {
     }
 }
 
+pub(crate) fn install_ui_style(ctx: &egui::Context) {
+    let mut fonts = FontDefinitions::default();
+    fonts.font_data.insert(
+        "Inter".into(),
+        Arc::new(FontData::from_static(include_bytes!(
+            "../../assets/fonts/Inter-Regular.ttf"
+        ))),
+    );
+    fonts.font_data.insert(
+        HEADING_FONT.into(),
+        Arc::new(FontData::from_static(include_bytes!(
+            "../../assets/fonts/Inter-SemiBold.ttf"
+        ))),
+    );
+    let proportional = fonts.families.entry(FontFamily::Proportional).or_default();
+    proportional.insert(0, "Inter".into());
+    let mut heading = vec![HEADING_FONT.into()];
+    heading.extend(proportional.iter().cloned());
+    let heading_family = FontFamily::Name(HEADING_FONT.into());
+    fonts.families.insert(heading_family.clone(), heading);
+    ctx.set_fonts(fonts);
+    ctx.all_styles_mut(|style| {
+        style.spacing.item_spacing = egui::vec2(6.0, 4.0);
+        style.spacing.button_padding = egui::vec2(6.0, 3.0);
+        style.spacing.interact_size.y = 22.0;
+        style.text_styles.insert(
+            TextStyle::Heading,
+            FontId::new(16.0, heading_family.clone()),
+        );
+    });
+}
+
 pub fn apply_oxy_theme(ctx: &egui::Context, theme: ThemePreset, accent: AccentPreset) {
     let mut visuals = Visuals::dark();
     let accent_col = accent.color();
 
     struct Palette {
-        #[allow(dead_code)]
         bg: Color32,
         panel: Color32,
         window: Color32,
@@ -96,6 +134,19 @@ pub fn apply_oxy_theme(ctx: &egui::Context, theme: ThemePreset, accent: AccentPr
     }
 
     let p = match theme {
+        ThemePreset::Sculptor => Palette {
+            bg: Color32::from_rgb(18, 19, 23),
+            panel: Color32::from_rgb(26, 28, 33),
+            window: Color32::from_rgb(32, 34, 40),
+            faint: Color32::from_rgb(36, 38, 45),
+            text: Color32::from_rgb(215, 218, 226),
+            inactive_weak: Color32::from_rgb(38, 40, 48),
+            inactive_fill: Color32::from_rgb(32, 33, 37),
+            hovered_weak: Color32::from_rgb(46, 49, 58),
+            hovered_fill: Color32::from_rgb(52, 56, 66),
+            stroke: Color32::from_rgb(60, 63, 72),
+            window_stroke: Color32::from_rgb(60, 63, 72),
+        },
         ThemePreset::Graphite => Palette {
             bg: Color32::from_gray(24),
             panel: Color32::from_gray(34),
@@ -178,13 +229,19 @@ pub fn apply_oxy_theme(ctx: &egui::Context, theme: ThemePreset, accent: AccentPr
 
     visuals.panel_fill = p.panel;
     visuals.window_fill = p.window;
+    visuals.extreme_bg_color = p.bg;
     visuals.faint_bg_color = p.faint;
     visuals.override_text_color = Some(p.text);
     visuals.window_stroke = Stroke::new(1.0, p.window_stroke);
+    visuals.hyperlink_color = accent_col;
     visuals.selection.bg_fill = accent_col.linear_multiply(0.28);
     visuals.selection.stroke = Stroke::new(1.0, accent_col);
 
     let rounding = egui::CornerRadius::same(4);
+    visuals.widgets.open.corner_radius = rounding;
+    visuals.widgets.open.weak_bg_fill = p.hovered_weak;
+    visuals.widgets.open.bg_fill = p.window;
+    visuals.widgets.open.bg_stroke = Stroke::new(1.0, p.stroke);
 
     visuals.widgets.noninteractive.corner_radius = rounding;
     visuals.widgets.noninteractive.bg_fill = p.panel;

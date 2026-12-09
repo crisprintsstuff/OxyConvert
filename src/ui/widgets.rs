@@ -21,11 +21,38 @@ pub fn badge_chip(ui: &mut Ui, text: &str, bg: Color32, fg: Color32) {
 /// A button styled as an OxyBrush primary action button.
 pub fn primary_button(ui: &mut Ui, label: &str, accent: Color32) -> Response {
     let button = egui::Button::new(RichText::new(label).strong().color(Color32::WHITE))
-        .fill(accent)
+        .fill(accent.linear_multiply(0.45))
+        .stroke(Stroke::new(1.0, accent.linear_multiply(0.7)))
         .corner_radius(CornerRadius::same(4))
-        .min_size(vec2(120.0, 28.0));
+        .min_size(vec2(0.0, 22.0));
 
     ui.add(button)
+}
+
+/// A workspace tab with the active underline used by the desktop suite.
+pub(crate) fn workspace_tab(ui: &mut Ui, label: &str, active: bool) -> Response {
+    let text = if active {
+        RichText::new(label).strong()
+    } else {
+        RichText::new(label).weak()
+    };
+    let mut button = egui::Button::new(text)
+        .frame(active)
+        .min_size(vec2(0.0, 25.0));
+    if active {
+        button = button.fill(ui.visuals().window_fill).stroke(Stroke::NONE);
+    }
+    let response = ui.add(button);
+    response.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, active, label));
+    if active {
+        let rect = response.rect.shrink(2.0);
+        ui.painter().hline(
+            rect.x_range(),
+            rect.bottom(),
+            Stroke::new(2.0, ui.visuals().selection.stroke.color),
+        );
+    }
+    response
 }
 
 /// Draw a subtle horizontal separator with title.

@@ -95,8 +95,10 @@ oxyconvert
 2. Choose a **Runtime** for conversion.
    - `WebAssembly (WASM)` for in-process high-speed mesh transforms and native UI controls.
    - `Python` for high-level scripting, filesystem actions, and companion bridges.
-3. Review **Python** or **WebAssembly**, the **Manifest**, and any warnings in **Report**. Drag the divider to give either pane more room.
+3. Use the tabs next to the source name to review **Python** or **WebAssembly**, the **Manifest**, and any warnings in **Report**. Drag the divider to give either pane more room.
 4. Choose **Save Package…** to export a `.oxyaddon` or **Install to OxyBrush** to use the package locally.
+
+The desktop uses OxyBrush Beta’s Sculptor theme and Inter typography. Switch to Graphite or choose a different accent in **Appearance**. [Inter font license](assets/fonts/OFL.txt)
 
 ---
 
