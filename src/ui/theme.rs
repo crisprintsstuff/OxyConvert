@@ -105,9 +105,9 @@ pub(crate) fn install_ui_style(ctx: &egui::Context) {
     fonts.families.insert(heading_family.clone(), heading);
     ctx.set_fonts(fonts);
     ctx.all_styles_mut(|style| {
-        style.spacing.item_spacing = egui::vec2(6.0, 4.0);
-        style.spacing.button_padding = egui::vec2(6.0, 3.0);
-        style.spacing.interact_size.y = 22.0;
+        style.spacing.item_spacing = egui::vec2(7.0, 5.0);
+        style.spacing.button_padding = egui::vec2(8.0, 4.0);
+        style.spacing.interact_size.y = 24.0;
         style.text_styles.insert(
             TextStyle::Heading,
             FontId::new(16.0, heading_family.clone()),
@@ -135,17 +135,17 @@ pub fn apply_oxy_theme(ctx: &egui::Context, theme: ThemePreset, accent: AccentPr
 
     let p = match theme {
         ThemePreset::Sculptor => Palette {
-            bg: Color32::from_rgb(18, 19, 23),
-            panel: Color32::from_rgb(26, 28, 33),
-            window: Color32::from_rgb(32, 34, 40),
-            faint: Color32::from_rgb(36, 38, 45),
-            text: Color32::from_rgb(215, 218, 226),
-            inactive_weak: Color32::from_rgb(38, 40, 48),
-            inactive_fill: Color32::from_rgb(32, 33, 37),
-            hovered_weak: Color32::from_rgb(46, 49, 58),
-            hovered_fill: Color32::from_rgb(52, 56, 66),
-            stroke: Color32::from_rgb(60, 63, 72),
-            window_stroke: Color32::from_rgb(60, 63, 72),
+            bg: Color32::from_rgb(23, 25, 30),
+            panel: Color32::from_rgb(18, 20, 24),
+            window: Color32::from_rgb(31, 34, 40),
+            faint: Color32::from_rgb(33, 36, 42),
+            text: Color32::from_rgb(220, 223, 231),
+            inactive_weak: Color32::from_rgb(39, 42, 49),
+            inactive_fill: Color32::from_rgb(34, 37, 44),
+            hovered_weak: Color32::from_rgb(49, 53, 62),
+            hovered_fill: Color32::from_rgb(55, 59, 69),
+            stroke: Color32::from_rgb(45, 48, 56),
+            window_stroke: Color32::from_rgb(54, 57, 65),
         },
         ThemePreset::Graphite => Palette {
             bg: Color32::from_gray(24),
@@ -237,7 +237,9 @@ pub fn apply_oxy_theme(ctx: &egui::Context, theme: ThemePreset, accent: AccentPr
     visuals.selection.bg_fill = accent_col.linear_multiply(0.28);
     visuals.selection.stroke = Stroke::new(1.0, accent_col);
 
-    let rounding = egui::CornerRadius::same(4);
+    let rounding = egui::CornerRadius::same(7);
+    visuals.window_corner_radius = egui::CornerRadius::same(12);
+    visuals.menu_corner_radius = egui::CornerRadius::same(9);
     visuals.widgets.open.corner_radius = rounding;
     visuals.widgets.open.weak_bg_fill = p.hovered_weak;
     visuals.widgets.open.bg_fill = p.window;

@@ -22,7 +22,7 @@ cargo test
 ## Code Guidelines
 
 - **Safety**: `unsafe_code = "forbid"` is enabled project-wide. All code must be 100% safe Rust.
-- **Styling & Design Language**: OxyConvert follows the exact design language, palette presets, and corner radii of OxyBrush.
+- **Styling & Design Language**. Build on the OxyBrush suite’s palettes and Inter typography. Use rounded, inset editor panes and compact controls suited to conversion work.
 - Follow [AGENTS.md](AGENTS.md#architecture-invariants-do-not-break) for package IDs, validated archive paths, and companion assets. Keep source files intact and stage installs so an incomplete conversion or failed write cannot replace a working add-on.
 
 ## Clean Room and Licensing

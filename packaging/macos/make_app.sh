@@ -4,7 +4,7 @@
 # Usage (on macOS, from repo root, after building both targets):
 #   cargo build --release --target aarch64-apple-darwin
 #   cargo build --release --target x86_64-apple-darwin
-#   packaging/macos/make_app.sh 0.1.0
+#   packaging/macos/make_app.sh 0.2.0
 #
 set -euo pipefail
 

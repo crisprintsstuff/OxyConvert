@@ -438,7 +438,6 @@ impl OxyConvertApp {
                     self.right_tab = tab;
                 }
             }
-            ui.separator();
             ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
                 let current_source = self
                     .source_path
@@ -452,20 +451,13 @@ impl OxyConvertApp {
                     } else {
                         "Untitled"
                     });
-                let source = egui::Frame::new()
+                egui::Frame::new()
                     .fill(ui.visuals().faint_bg_color)
-                    .corner_radius(4)
-                    .inner_margin(Margin::symmetric(9, 3))
-                    .show(ui, |ui| ui.add(egui::Label::new(label).truncate()));
-                source.inner.on_hover_text(label);
-                if !self.source_code.is_empty() || self.source_path.is_some() {
-                    let rect = source.response.rect.shrink(2.0);
-                    ui.painter().vline(
-                        rect.left(),
-                        rect.y_range(),
-                        egui::Stroke::new(2.0, self.accent.color()),
-                    );
-                }
+                    .corner_radius(10)
+                    .inner_margin(Margin::symmetric(11, 5))
+                    .show(ui, |ui| ui.add(egui::Label::new(label).truncate()))
+                    .inner
+                    .on_hover_text(label);
             });
         });
     }
@@ -479,14 +471,14 @@ impl OxyConvertApp {
                 if ui
                     .add_enabled(
                         self.source_path.is_some() || !self.source_code.is_empty(),
-                        egui::Button::new("Clear"),
+                        egui::Button::new("Clear").frame(false),
                     )
                     .clicked()
                 {
                     self.set_text_source(None, String::new(), None);
                 }
                 ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
-                    ui.strong("Source");
+                    ui.heading("Source");
                     if self.conversion.is_some() {
                         let ecosystem = self.selected_ecosystem.display_name();
                         ui.add(egui::Label::new(RichText::new(ecosystem).weak()).truncate())
@@ -502,7 +494,7 @@ impl OxyConvertApp {
                     .hint_text("Enter a path or drop a file"),
             );
             if (path_edit.lost_focus() && ui.input(|input| input.key_pressed(egui::Key::Enter)))
-                || ui.button("Load").clicked()
+                || ui.add(egui::Button::new("Load").frame(false)).clicked()
             {
                 let path = self.source_path_input.trim();
                 if !path.is_empty() {
@@ -525,6 +517,8 @@ impl eframe::App for OxyConvertApp {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
         apply_oxy_theme(&ctx, self.theme, self.accent);
+        ui.painter()
+            .rect_filled(ui.max_rect(), 0, ui.visuals().panel_fill);
         if let Some(shutdown) = &self.api_shutdown {
             if shutdown.is_finished() {
                 self.api_shutdown = None;
@@ -712,54 +706,76 @@ impl eframe::App for OxyConvertApp {
             });
         });
 
-        egui::Panel::bottom("status_bar").show(ui, |ui| {
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                let (api_state, api_hint) = if let Some(server) = &self.api_server {
-                    ("Local API on", server.endpoint.as_str())
-                } else if self.api_shutdown.is_some() {
-                    (
-                        "Local API stopping…",
-                        "The service is finishing its current request.",
-                    )
-                } else {
-                    ("Local API off", "Open Suite to start a local session.")
-                };
-                ui.label(RichText::new(api_state).weak())
-                    .on_hover_text(api_hint);
-                ui.separator();
+        egui::Panel::bottom("status_bar")
+            .show_separator_line(false)
+            .frame(egui::Frame::new().inner_margin(Margin::symmetric(14, 4)))
+            .show(ui, |ui| {
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    let (api_state, api_hint) = if let Some(server) = &self.api_server {
+                        ("Local API on", server.endpoint.as_str())
+                    } else if self.api_shutdown.is_some() {
+                        (
+                            "Local API stopping…",
+                            "The service is finishing its current request.",
+                        )
+                    } else {
+                        ("Local API off", "Open Suite to start a local session.")
+                    };
+                    let status = ui.label(RichText::new(api_state).weak());
+                    let dot = if self.api_server.is_some() {
+                        Color32::from_rgb(117, 191, 149)
+                    } else if self.api_shutdown.is_some() {
+                        self.accent.color()
+                    } else {
+                        ui.visuals().weak_text_color()
+                    };
+                    ui.painter().circle_filled(
+                        status.rect.left_center() - vec2(5.0, 0.0),
+                        2.5,
+                        dot,
+                    );
+                    status.on_hover_text(api_hint);
+                    ui.add_space(8.0);
 
-                let status_color = if self.is_error_status {
-                    ui.visuals().error_fg_color
-                } else {
-                    ui.visuals().text_color()
-                };
-                ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
-                    ui.add(
-                        egui::Label::new(RichText::new(&self.status_message).color(status_color))
+                    let status_color = if self.is_error_status {
+                        ui.visuals().error_fg_color
+                    } else {
+                        ui.visuals().text_color()
+                    };
+                    ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                        ui.add(
+                            egui::Label::new(
+                                RichText::new(&self.status_message).color(status_color),
+                            )
                             .truncate(),
-                    )
-                    .on_hover_text(&self.status_message);
+                        )
+                        .on_hover_text(&self.status_message);
+                    });
                 });
             });
-        });
 
         egui::Panel::top("workspaces")
+            .show_separator_line(false)
             .frame(
                 egui::Frame::new()
                     .fill(ui.visuals().panel_fill)
-                    .inner_margin(Margin::symmetric(6, 2)),
+                    .inner_margin(Margin::symmetric(14, 5)),
             )
             .show(ui, |ui| self.render_workspace_bar(ui));
 
         egui::Panel::top("toolbar")
+            .show_separator_line(false)
             .frame(
                 egui::Frame::new()
-                    .fill(ui.visuals().panel_fill)
-                    .inner_margin(Margin::symmetric(6, 3)),
+                    .fill(ui.visuals().faint_bg_color)
+                    .stroke(ui.visuals().widgets.noninteractive.bg_stroke)
+                    .corner_radius(11)
+                    .outer_margin(Margin::symmetric(14, 4))
+                    .inner_margin(Margin::symmetric(9, 4)),
             )
             .show(ui, |ui| {
                 ui.horizontal_wrapped(|ui| {
-                    if ui.button("Open…").clicked() {
+                    if ui.add(egui::Button::new("Open…").frame(false)).clicked() {
                         self.file_dialog = InAppFileDialog::open_file();
                     }
 
@@ -773,7 +789,7 @@ impl eframe::App for OxyConvertApp {
                     if ui
                         .add_enabled(
                             self.conversion.is_some(),
-                            egui::Button::new("Save Package…"),
+                            egui::Button::new("Save Package…").frame(false),
                         )
                         .clicked()
                     {
@@ -784,7 +800,7 @@ impl eframe::App for OxyConvertApp {
                     if ui
                         .add_enabled(
                             self.conversion.is_some(),
-                            egui::Button::new("Install to OxyBrush"),
+                            egui::Button::new("Install to OxyBrush").frame(false),
                         )
                         .clicked()
                     {
@@ -829,10 +845,24 @@ impl eframe::App for OxyConvertApp {
             });
 
         let width = ui.available_width();
-        egui::Panel::left("source_panel")
-            .default_size(width * 0.45)
-            .min_size(260.0)
-            .max_size((width - 310.0).max(260.0))
+        let source_pane = widgets::workbench_pane(ui).outer_margin(Margin {
+            left: 14,
+            right: 6,
+            top: 4,
+            bottom: 9,
+        });
+        let output_pane = widgets::workbench_pane(ui).outer_margin(Margin {
+            left: 6,
+            right: 14,
+            top: 4,
+            bottom: 9,
+        });
+        let source = egui::Panel::left("source_panel")
+            .default_size(width * 0.5)
+            .min_size(280.0)
+            .max_size((width - 340.0).max(280.0))
+            .show_separator_line(false)
+            .frame(source_pane)
             .show(ui, |ui| {
                 self.render_source_header(ui);
 
@@ -840,30 +870,37 @@ impl eframe::App for OxyConvertApp {
                 if !editable {
                     ui.label(RichText::new("Imported contents · read only").weak());
                 }
-                egui::ScrollArea::vertical()
-                    .id_salt("source_scroll")
-                    .max_height((ui.available_height() - 8.0).max(0.0))
-                    .show(ui, |ui| {
-                        let editor = egui::TextEdit::multiline(&mut self.source_code)
-                            .font(egui::TextStyle::Monospace)
-                            .desired_width(f32::INFINITY)
-                            .desired_rows(24)
-                            .hint_text("Paste a script or open a supported file")
-                            .interactive(editable)
-                            .code_editor();
-                        if ui.add(editor).changed() {
-                            self.trigger_conversion();
-                        }
-                    });
+                ui.add_space(3.0);
+                if widgets::code_pane(
+                    ui,
+                    "source_scroll",
+                    &mut self.source_code,
+                    editable,
+                    "Paste a script or open a supported file",
+                )
+                .changed()
+                {
+                    self.trigger_conversion();
+                }
             });
+        let divider = source.response.rect.right_center();
+        for offset in [-5.0, 0.0, 5.0] {
+            ui.painter().circle_filled(
+                divider + vec2(0.0, offset),
+                1.2,
+                ui.visuals().weak_text_color(),
+            );
+        }
 
-        egui::CentralPanel::default().show(ui, |ui| match self.right_tab {
-            RightTab::PythonCode => self.render_python_code_view(ui),
-            RightTab::WasmCode => self.render_wasm_code_view(ui),
-            RightTab::Manifest => self.render_manifest_view(ui),
-            RightTab::Report => self.render_report_view(ui),
-            RightTab::InstalledManager => self.render_installed_manager(ui),
-        });
+        egui::CentralPanel::default()
+            .frame(output_pane)
+            .show(ui, |ui| match self.right_tab {
+                RightTab::PythonCode => self.render_python_code_view(ui),
+                RightTab::WasmCode => self.render_wasm_code_view(ui),
+                RightTab::Manifest => self.render_manifest_view(ui),
+                RightTab::Report => self.render_report_view(ui),
+                RightTab::InstalledManager => self.render_installed_manager(ui),
+            });
 
         // In-App File Browser Dialog Modal
         if let Some(picked) = self.file_dialog.show(&ctx) {
@@ -929,27 +966,20 @@ impl OxyConvertApp {
     fn render_python_code_view(&mut self, ui: &mut Ui) {
         if let Some(res) = &mut self.conversion {
             ui.horizontal(|ui| {
-                ui.label(RichText::new("Python output").strong());
+                ui.heading("Python output");
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if ui.button("Copy code").clicked() {
+                    if ui
+                        .add(egui::Button::new("Copy code").frame(false))
+                        .clicked()
+                    {
                         ui.ctx().copy_text(res.python_code.clone());
                         self.status_message = "Copied Python code to clipboard!".into();
                     }
                 });
             });
 
-            ui.add_space(4.0);
-            egui::ScrollArea::vertical()
-                .id_salt("py_scroll")
-                .max_height(ui.available_height() - 10.0)
-                .show(ui, |ui| {
-                    ui.add(
-                        egui::TextEdit::multiline(&mut res.python_code)
-                            .font(egui::TextStyle::Monospace)
-                            .desired_width(f32::INFINITY)
-                            .code_editor(),
-                    );
-                });
+            ui.add_space(3.0);
+            widgets::code_pane(ui, "py_scroll", &mut res.python_code, true, "");
         } else {
             ui.label("No conversion generated yet.");
         }
@@ -959,27 +989,17 @@ impl OxyConvertApp {
         if let Some(res) = &mut self.conversion {
             if let Some(wasm_def) = &mut res.wasm_definition {
                 ui.horizontal(|ui| {
-                    ui.label(RichText::new("WebAssembly text").strong());
+                    ui.heading("WebAssembly text");
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if ui.button("Copy WAT").clicked() {
+                        if ui.add(egui::Button::new("Copy WAT").frame(false)).clicked() {
                             ui.ctx().copy_text(wasm_def.wat_code.clone());
                             self.status_message = "Copied WebAssembly text to clipboard!".into();
                         }
                     });
                 });
 
-                ui.add_space(4.0);
-                egui::ScrollArea::vertical()
-                    .id_salt("wasm_scroll")
-                    .max_height(ui.available_height() - 10.0)
-                    .show(ui, |ui| {
-                        ui.add(
-                            egui::TextEdit::multiline(&mut wasm_def.wat_code)
-                                .font(egui::TextStyle::Monospace)
-                                .desired_width(f32::INFINITY)
-                                .code_editor(),
-                        );
-                    });
+                ui.add_space(3.0);
+                widgets::code_pane(ui, "wasm_scroll", &mut wasm_def.wat_code, true, "");
             } else {
                 ui.vertical_centered(|ui| {
                     ui.add_space(30.0);
@@ -1001,28 +1021,25 @@ impl OxyConvertApp {
 
     fn render_manifest_view(&mut self, ui: &mut Ui) {
         ui.horizontal(|ui| {
-            ui.label(RichText::new("Addon Manifest:").strong());
-            ui.checkbox(&mut self.raw_manifest_mode, "Raw JSON Editor");
+            ui.heading("Add-on manifest");
+            ui.checkbox(&mut self.raw_manifest_mode, "Raw JSON");
         });
 
         ui.add_space(4.0);
 
         if self.raw_manifest_mode {
-            egui::ScrollArea::vertical()
-                .id_salt("manifest_json_scroll")
-                .max_height(ui.available_height() - 10.0)
-                .show(ui, |ui| {
-                    ui.add(
-                        egui::TextEdit::multiline(&mut self.raw_manifest_text)
-                            .font(egui::TextStyle::Monospace)
-                            .desired_width(f32::INFINITY)
-                            .code_editor(),
-                    );
-                });
+            widgets::code_pane(
+                ui,
+                "manifest_json_scroll",
+                &mut self.raw_manifest_text,
+                true,
+                "",
+            );
         } else {
             egui::ScrollArea::vertical()
                 .id_salt("manifest_form_scroll")
                 .show(ui, |ui| {
+                    ui.spacing_mut().text_edit_width = (ui.available_width() - 155.0).max(110.0);
                     egui::Grid::new("manifest_grid")
                         .num_columns(2)
                         .spacing([12.0, 8.0])
@@ -1112,13 +1129,15 @@ impl OxyConvertApp {
 
     fn render_installed_manager(&mut self, ui: &mut Ui) {
         ui.horizontal(|ui| {
-            ui.heading("Installed OxyBrush Addons & Plugins");
+            ui.heading("Installed add-ons");
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if ui.button("🔄 Refresh").clicked() {
+                if ui.add(egui::Button::new("Refresh").frame(false)).clicked() {
                     self.refresh_installed();
                 }
                 if let Some(dir) = oxybrush_plugins_dir()
-                    && ui.button("📁 Open Plugins Folder").clicked()
+                    && ui
+                        .add(egui::Button::new("Open folder").frame(false))
+                        .clicked()
                 {
                     let _ = std::fs::create_dir_all(&dir);
                     #[cfg(target_os = "windows")]
