@@ -45,6 +45,12 @@ pub enum Commands {
     /// Launch the OxyConvert interactive desktop GUI
     Gui,
 
+    /// Open a script or add-on in the OxyConvert desktop app
+    Open {
+        #[arg(value_name = "FILE")]
+        input: PathBuf,
+    },
+
     /// Convert a script or plugin file to .oxyaddon
     Convert {
         /// Input script path (.txt, .zsc, .py, .js, .json)
@@ -132,7 +138,7 @@ pub enum Commands {
 
 pub fn run_cli(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
     match cli.command {
-        None | Some(Commands::Gui) => {
+        None | Some(Commands::Gui | Commands::Open { .. }) => {
             // Handled in main.rs by launching eframe GUI
             Ok(())
         }

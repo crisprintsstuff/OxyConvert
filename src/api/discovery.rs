@@ -1,10 +1,9 @@
 //! API service discovery file management across the OxyLabs suite.
 
 use crate::api::types::DiscoveryInfo;
-use std::fs::{self, File, OpenOptions};
-use std::io::{self, Write};
+use crate::private_file;
+use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 /// Returns the standard path to the OxyLabs discovery file.
@@ -47,9 +46,9 @@ pub fn write_discovery(endpoint: &str, port: u16, token: Option<&str>) -> Result
     let json = serde_json::to_string_pretty(&info)
         .map_err(|e| format!("failed to serialize discovery info: {e}"))?;
 
-    let _lock = lock_discovery(&path)
+    let _lock = private_file::lock(&path)
         .map_err(|e| format!("failed to lock discovery file {}: {e}", path.display()))?;
-    write_private(&path, json.as_bytes())
+    private_file::write(&path, json.as_bytes())
         .map_err(|e| format!("failed to write discovery file {}: {e}", path.display()))?;
     log::info!("Wrote OxyConvert API discovery file to {}", path.display());
     Ok(path)
@@ -96,7 +95,7 @@ fn remove_if(path: &Path, owns_file: impl FnOnce() -> bool) {
     if !path.is_absolute() || !path.exists() {
         return;
     }
-    let result = lock_discovery(path).and_then(|_lock| {
+    let result = private_file::lock(path).and_then(|_lock| {
         if owns_file() && path.exists() {
             fs::remove_file(path)?;
         }
@@ -108,37 +107,4 @@ fn remove_if(path: &Path, owns_file: impl FnOnce() -> bool) {
             path.display()
         );
     }
-}
-
-fn lock_discovery(path: &Path) -> io::Result<File> {
-    // Keep the lock file in place so processes always lock the same file.
-    let lock = OpenOptions::new()
-        .read(true)
-        .write(true)
-        .create(true)
-        .truncate(false)
-        .open(path.with_extension("lock"))?;
-    lock.lock()?;
-    Ok(lock)
-}
-
-fn write_private(path: &Path, contents: &[u8]) -> io::Result<()> {
-    static NEXT_TEMP: AtomicU64 = AtomicU64::new(0);
-    let seq = NEXT_TEMP.fetch_add(1, Ordering::Relaxed);
-    let temp = path.with_extension(format!("{}.{}.tmp", std::process::id(), seq));
-    let mut options = OpenOptions::new();
-    options.write(true).create_new(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        options.mode(0o600);
-    }
-    let mut file = options.open(&temp)?;
-    let result = file.write_all(contents).and_then(|()| file.sync_all());
-    drop(file);
-    let result = result.and_then(|()| fs::rename(&temp, path));
-    if result.is_err() {
-        let _ = fs::remove_file(temp);
-    }
-    result
 }

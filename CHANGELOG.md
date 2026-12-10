@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+- Start with an empty editor and make the bundled example available from the main workspace.
+- Open scripts and packages from the desktop file history, OxyStudio, or the `oxyconvert open` command.
+- Open `.oxyaddon` files in the desktop app through the Windows file association and use the current OxyBrush plug-ins directory for direct installation.
+
 ## [0.2.0]
 
 - Refreshed the desktop with the suite’s Sculptor colors, Inter typography, rounded editor panes, resizable layout, and a single row of output tabs.

@@ -65,7 +65,7 @@ Name: "{autodesktop}\OxyConvert"; Filename: "{app}\oxyconvert.exe"; Tasks: deskt
 Root: HKA; Subkey: "Software\Classes\.oxyaddon\OpenWithProgids"; ValueType: string; ValueName: "OxyConvert.Package"; ValueData: ""; Flags: uninsdeletevalue; Tasks: associate
 Root: HKA; Subkey: "Software\Classes\OxyConvert.Package"; ValueType: string; ValueName: ""; ValueData: "OxyBrush Addon Package"; Flags: uninsdeletekey; Tasks: associate
 Root: HKA; Subkey: "Software\Classes\OxyConvert.Package\DefaultIcon"; ValueType: string; ValueName: ""; ValueData: "{app}\oxyconvert.exe,0"; Tasks: associate
-Root: HKA; Subkey: "Software\Classes\OxyConvert.Package\shell\open\command"; ValueType: string; ValueName: ""; ValueData: """{app}\oxyconvert.exe"" inspect ""%1"""; Tasks: associate
+Root: HKA; Subkey: "Software\Classes\OxyConvert.Package\shell\open\command"; ValueType: string; ValueName: ""; ValueData: """{app}\oxyconvert.exe"" open ""%1"""; Tasks: associate
 Root: HKA; Subkey: "Software\Classes\OxyConvert.Package\shell\Install to OxyBrush\command"; ValueType: string; ValueName: ""; ValueData: """{app}\oxyconvert.exe"" install ""%1"""; Tasks: associate
 
 [Run]

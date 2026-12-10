@@ -80,29 +80,24 @@ pub struct OxyConvertApp {
 
 impl Default for OxyConvertApp {
     fn default() -> Self {
-        let default_source = sample_zbrush_script();
-        let detected = detect_ecosystem(&default_source, Some("sample.txt"));
-        let res = convert_script(&default_source, detected, &ConversionOptions::default());
-        let manifest_text = serde_json::to_string_pretty(&res.manifest).unwrap_or_default();
-
         let mut app = Self {
             theme: ThemePreset::default(),
             accent: AccentPreset::ClayOrange,
             source_path: None,
             source_path_input: String::new(),
-            source_code: default_source,
-            selected_ecosystem: detected,
+            source_code: String::new(),
+            selected_ecosystem: SourceEcosystem::default(),
             auto_detect: true,
             input_kind: InputKind::Text,
-            conversion: Some(res.clone()),
+            conversion: None,
             extra_files: std::collections::BTreeMap::new(),
             package_icon: None,
-            manifest_draft: res.manifest,
+            manifest_draft: AddonManifest::default(),
             raw_manifest_mode: false,
-            raw_manifest_text: manifest_text,
+            raw_manifest_text: String::new(),
             runtime_mode: PluginRuntime::Python,
             right_tab: RightTab::PythonCode,
-            status_message: "Ready. Loaded example ZBrush script.".to_string(),
+            status_message: "Open a script or add-on to get started.".into(),
             is_error_status: false,
             show_about_dialog: false,
             show_spec_dialog: false,
@@ -274,6 +269,13 @@ impl OxyConvertApp {
 
     /// Load a supported package, archive, or source script.
     pub fn load_file(&mut self, path: PathBuf) {
+        self.load_source_file(path.clone());
+        if !self.is_error_status && self.source_path.as_ref() == Some(&path) {
+            remember_recent(&path);
+        }
+    }
+
+    fn load_source_file(&mut self, path: PathBuf) {
         self.source_path_input = path.to_string_lossy().into_owned();
         if !path.exists() {
             self.set_status(format!("File does not exist: {}", path.display()), true);
@@ -377,7 +379,10 @@ impl OxyConvertApp {
                 .map_err(|error| error.to_string())
         });
         match result {
-            Ok(()) => self.set_status(format!("Saved {}", target_path.display()), false),
+            Ok(()) => {
+                remember_recent(&target_path);
+                self.set_status(format!("Saved {}", target_path.display()), false);
+            }
             Err(error) => self.set_status(format!("Could not save package: {error}"), true),
         }
     }
@@ -548,6 +553,26 @@ impl eframe::App for OxyConvertApp {
                         self.file_dialog = InAppFileDialog::open_file();
                         ui.close();
                     }
+
+                    let recent = crate::recent::load();
+                    ui.add_enabled_ui(!recent.is_empty(), |ui| {
+                        ui.menu_button("Open Recent", |ui| {
+                            for path in recent {
+                                let name = path
+                                    .file_name()
+                                    .unwrap_or(path.as_os_str())
+                                    .to_string_lossy();
+                                if ui
+                                    .button(name)
+                                    .on_hover_text(path.display().to_string())
+                                    .clicked()
+                                {
+                                    self.load_file(path);
+                                    ui.close();
+                                }
+                            }
+                        });
+                    });
 
                     if ui.button("System File Browser…").clicked()
                         && let Some(path) = rfd::FileDialog::new()
@@ -981,7 +1006,16 @@ impl OxyConvertApp {
             ui.add_space(3.0);
             widgets::code_pane(ui, "py_scroll", &mut res.python_code, true, "");
         } else {
-            ui.label("No conversion generated yet.");
+            ui.heading("Convert a script or add-on");
+            ui.label("Open a file, drop it into the window, or paste a script into Source.");
+            ui.horizontal_wrapped(|ui| {
+                if primary_button(ui, "Open…", self.accent.color()).clicked() {
+                    self.file_dialog = InAppFileDialog::open_file();
+                }
+                if ui.button("Try an example").clicked() {
+                    self.load_example(sample_zbrush_script(), "Sculpt and Decimate");
+                }
+            });
         }
     }
 
@@ -1299,6 +1333,12 @@ fn format_clean_name(stem: &str) -> String {
     }
 }
 
+fn remember_recent(path: &std::path::Path) {
+    if let Err(error) = crate::recent::remember(path) {
+        log::warn!("Could not save recent files: {error}");
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1308,7 +1348,8 @@ mod tests {
         let app = OxyConvertApp::default();
         assert!(app.api_server.is_none());
         assert!(app.api_shutdown.is_none());
-        assert!(app.conversion.is_some());
+        assert!(!app.can_convert());
+        assert!(app.current_package().is_err());
     }
 
     #[test]
@@ -1335,6 +1376,7 @@ mod tests {
     #[test]
     fn imported_wasm_package_preserves_its_runtime_and_companion_files() {
         let mut app = OxyConvertApp::default();
+        app.load_example(sample_zbrush_script(), "Sculpt and Decimate");
         let mut package = app.current_package().unwrap();
         let wat = "(module)".to_owned();
         package.wat_script = Some(wat.clone());
