@@ -63,6 +63,7 @@ pub fn install_addon(
     _as_folder: bool,
     write_py_bridge: bool,
 ) -> Result<PathBuf, io::Error> {
+    let (archive, info) = package.validated_archive().map_err(io::Error::other)?;
     let plugins_dir = oxybrush_plugins_dir().ok_or_else(|| {
         io::Error::new(
             io::ErrorKind::NotFound,
@@ -82,12 +83,10 @@ pub fn install_addon(
 
     // 2. Also save the archive package plugins_dir/<stem>.oxyaddon
     let archive_path = plugins_dir.join(format!("{stem}.{ADDON_EXTENSION}"));
-    package
-        .save_to_archive(&archive_path)
-        .map_err(|e| io::Error::other(e.to_string()))?;
+    fs::write(&archive_path, archive)?;
 
     // 3. For backward compatibility with OxyBrush loose-script scanning, also write <stem>.py
-    if write_py_bridge {
+    if write_py_bridge && info.kind == oxy_plugin::addon::AddonKind::Python {
         let bridge_script_path = plugins_dir.join(format!("{stem}.py"));
         let header = format!(
             "# Name: {}\n# Description: {}\n# Addon ID: {}\n# Version: {}\n# Author: {}\n\n",

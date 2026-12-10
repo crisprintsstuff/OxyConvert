@@ -67,7 +67,7 @@ mod tests {
         assert_eq!(detect.ecosystem, "zbrush");
         assert!(detect.confidence > 0.8);
 
-        // 3. Convert test (WebAssembly RFC 0011)
+        // An unsupported WASM request reports the Python runtime actually produced.
         let req = ConvertRequest {
             source: Some(zscript.to_string()),
             runtime: Some("wasm".to_string()),
@@ -78,8 +78,14 @@ mod tests {
         let converted = client.convert(req).expect("convert call");
         assert!(converted.success);
         assert_eq!(converted.ecosystem, "zbrush");
-        assert_eq!(converted.runtime, "wasm");
-        assert!(converted.wat_code.is_some());
+        assert_eq!(converted.runtime, "python");
+        assert!(converted.wat_code.is_none());
+        assert!(
+            converted
+                .warnings
+                .iter()
+                .any(|warning| warning.contains("uses Python"))
+        );
         assert!(converted.manifest.is_some());
         assert!(converted.bundle_base64.is_some());
 
@@ -92,7 +98,8 @@ mod tests {
         assert!(inspected.success);
         assert!(inspected.manifest.is_some());
         assert!(inspected.entries.contains(&"manifest.json".to_string()));
-        assert!(inspected.entries.contains(&"plugin.wat".to_string()));
+        assert!(inspected.entries.contains(&"main.py".to_string()));
+        assert!(!inspected.entries.contains(&"plugin.wat".to_string()));
 
         server.stop();
     }

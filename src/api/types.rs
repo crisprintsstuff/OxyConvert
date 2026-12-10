@@ -59,7 +59,7 @@ pub struct ConvertRequest {
     /// Base64 encoded binary archive or script data
     #[serde(default)]
     pub source_base64: Option<String>,
-    /// Target runtime mode: "wasm" (RFC 0011) or "python"
+    /// Requested runtime. Source conversion uses Python and reports when WebAssembly was requested.
     #[serde(default)]
     pub runtime: Option<String>,
     /// Source ecosystem hint: "zbrush", "blender", "nomad"

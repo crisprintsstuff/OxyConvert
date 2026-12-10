@@ -2,8 +2,11 @@
 
 pub mod blender;
 pub mod nomad;
+mod report;
 pub mod wasm;
 pub mod zbrush;
+
+pub use report::{ConversionReport, FindingKind};
 
 use crate::package::manifest::{AddonCategory, AddonManifest, SourceEcosystem};
 
@@ -25,9 +28,10 @@ pub struct ConversionOptions {
 pub struct ConversionResult {
     pub manifest: AddonManifest,
     pub python_code: String,
-    pub wasm_definition: Option<wasm::WasmPluginDefinition>,
-    pub warnings: Vec<String>,
-    pub mapped_calls: Vec<String>,
+    pub wat_code: Option<String>,
+    /// Original text when converting a script selected from an archive.
+    pub source_text: Option<String>,
+    pub report: ConversionReport,
     pub source_ecosystem: SourceEcosystem,
 }
 
@@ -170,18 +174,16 @@ pub fn convert_script(
                 manifest.category = cat;
             }
 
-            let wasm_def = if options.runtime == wasm::PluginRuntime::Wasm {
-                Some(wasm::WasmPluginDefinition::from_source(source, &manifest))
-            } else {
-                None
-            };
-
+            let mut report = ConversionReport::default();
+            report
+                .review("Native Python is included as written. Its behavior has not been checked.");
+            report.finish(options.runtime);
             ConversionResult {
                 manifest,
                 python_code: source.to_string(),
-                wasm_definition: wasm_def,
-                warnings: Vec::new(),
-                mapped_calls: vec!["Native OxyBrush SDK script passed through".to_string()],
+                wat_code: None,
+                source_text: None,
+                report,
                 source_ecosystem: SourceEcosystem::Native,
             }
         }

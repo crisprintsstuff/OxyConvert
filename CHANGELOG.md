@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Report translated operations, skipped operations, and review items with source-line links where available.
+- Convert supported script operations to Python and preserve authored WebAssembly modules when editing existing packages.
+- Check packages with OxyBrush’s loader before direct installation. Editing the output or manifest invalidates the check.
+
 ## [0.2.1]
 
 - Start with an empty editor and make the bundled example available from the main workspace.

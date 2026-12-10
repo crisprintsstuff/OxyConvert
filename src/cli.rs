@@ -206,13 +206,20 @@ pub fn run_cli(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
             println!("  Name:      {}", result.manifest.name);
             println!("  ID:        {}", result.manifest.id);
             println!("  Category:  {}", result.manifest.category.display_name());
-            println!("  Mapped:    {} API operations", result.mapped_calls.len());
+            println!(
+                "  Mapped:    {} API operations",
+                result.report.translated_count()
+            );
             if !extra_files.is_empty() {
                 println!("  Bundled:   {} companion asset(s)", extra_files.len());
             }
 
-            for w in &result.warnings {
-                eprintln!("  [Warning] {w}");
+            for finding in result.report.warnings() {
+                if let Some(line) = finding.line {
+                    eprintln!("  Line {line}: {}", finding.message);
+                } else {
+                    eprintln!("  {}", finding.message);
+                }
             }
 
             let mut package = AddonPackage::new(result.manifest.clone(), result.python_code);

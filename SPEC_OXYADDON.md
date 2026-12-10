@@ -10,8 +10,10 @@ An `.oxyaddon` file is a ZIP-compressed archive (or directory) containing the fo
 
 ```text
 my_tool.oxyaddon/
-├── manifest.json         # REQUIRED: Package metadata and entry points
-├── main.py               # REQUIRED: Primary Python script communicating with OxyBrush
+├── plugin.json           # REQUIRED by OxyBrush: runtime kind and loader metadata
+├── manifest.json         # Extended metadata written by OxyConvert
+├── main.py               # Default entry script for kind: "python"
+├── plugin.wat            # Or plugin.wasm, for kind: "wasm"
 ├── icon.png              # OPTIONAL: 64x64 or 128x128 PNG icon for OxyBrush menus
 ├── README.md             # OPTIONAL: Documentation and usage instructions
 ├── LICENSE               # OPTIONAL: License file
@@ -75,7 +77,11 @@ The manifest contains all metadata needed by OxyBrush and OxyConvert:
 
 ## 3. Script Execution Model
 
-When OxyBrush runs an `.oxyaddon`:
+The runtime is declared in top-level `plugin.json`. Python packages use `"kind": "python"` and an `entry` path, defaulting to `main.py`. For WebAssembly, `"kind": "wasm"` (also the OxyBrush loader default) uses `plugin.wat` or `plugin.wasm` with the API, capabilities, and exported functions expected by the [OxyBrush plug-in loader](https://github.com/crisprintsstuff/OxyBrush-Beta/blob/b0bc9f4d24d49feb6ad3a76a246960708e657fb0/crates/oxy-plugin/src/addon.rs). A native WebAssembly package may omit the Python entry. OxyConvert preserves the authored WebAssembly module and supports extending package metadata with `manifest.json`.
+
+OxyConvert uses OxyBrush’s loader to check an archive before direct installation. For Python, this verifies that the declared entry is present. For WebAssembly, it checks the manifest and loads the module to verify the host interface. The package check leaves verification of command behavior to the target app.
+
+When OxyBrush runs a Python `.oxyaddon`:
 1. OxyBrush verifies Python 3 on the host machine.
 2. OxyBrush extracts or injects the pure-Python `oxybrush` SDK into `PYTHONPATH`.
 3. OxyBrush spawns the worker process in an isolated background thread, passing:
