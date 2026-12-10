@@ -288,7 +288,7 @@ impl OxyConvertApp {
     fn accept_conversion(&mut self, result: ConversionResult) {
         self.set_status(
             format!(
-                "{} · {} mapped operations · {} warnings",
+                "{} · Translated {} · Review {}",
                 result.manifest.name,
                 result.report.translated_count(),
                 result.report.warnings().count()
@@ -1273,7 +1273,7 @@ impl OxyConvertApp {
             let Some(result) = &self.conversion else { return };
             ui.add_space(8.0);
             ui.label(format!(
-                "{} translated · {} need review",
+                "Translated {} · Review {}",
                 result.report.translated_count(),
                 result.report.warnings().count(),
             ));

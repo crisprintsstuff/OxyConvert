@@ -2,10 +2,10 @@
 
 use crate::converters::wasm::PluginRuntime;
 use crate::package::manifest::AddonManifest;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{self, File};
 use std::io::{self, Cursor, Read, Write};
-use std::path::Path;
+use std::path::{Component, Path, PathBuf};
 use zip::write::SimpleFileOptions;
 use zip::{ZipArchive, ZipWriter};
 
@@ -108,7 +108,34 @@ impl AddonPackage {
         &self,
     ) -> Result<(Vec<u8>, oxy_plugin::addon::AddonInfo), String> {
         let bytes = self.to_bytes().map_err(|error| error.to_string())?;
-        let (info, _) = oxy_plugin::addon::inspect(&bytes)?;
+        let (info, files) = oxy_plugin::addon::inspect(&bytes)?;
+        let mut paths = BTreeSet::new();
+        for (path, _) in files {
+            // The destination might use a case-insensitive filesystem. Compare
+            // normalized relative paths so an entry cannot overwrite metadata.
+            let normalized: PathBuf = Path::new(&path.to_lowercase())
+                .components()
+                .filter_map(|component| match component {
+                    Component::Normal(name) => Some(name),
+                    _ => None,
+                })
+                .collect();
+            if normalized.as_os_str().is_empty() || !paths.insert(normalized) {
+                return Err(format!("Conflicting file path in add-on: {path}"));
+            }
+        }
+        for path in &paths {
+            if path
+                .ancestors()
+                .skip(1)
+                .any(|parent| paths.contains(parent))
+            {
+                return Err(format!(
+                    "An add-on file is used as a folder: {}",
+                    path.display()
+                ));
+            }
+        }
         Ok((bytes, info))
     }
 
@@ -442,6 +469,21 @@ fn scan_directory_files(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn package_check_rejects_entry_paths_that_conflict_with_manifest() {
+        for entry in ["./plugin.json", "Plugin.JSON", "plugin.json/main.py"] {
+            let manifest = AddonManifest {
+                entry_point: entry.into(),
+                ..Default::default()
+            };
+            let package = AddonPackage::new(manifest, "print('hello')");
+            assert!(
+                package.validated_archive().is_err(),
+                "{entry} passed validation"
+            );
+        }
+    }
 
     #[test]
     fn test_package_roundtrip() {
