@@ -38,7 +38,7 @@ OxyConvert features **dual runtime compilation**:
 
 ## Downloads & Installation
 
-Pre-built binaries are available for Windows, Linux, and macOS on the **[Releases](https://github.com/crisprintsstuff/OxyConvert/releases/latest)** page.
+Pre-built binaries are available for Windows, Linux, and macOS on the **[Releases](https://github.com/crisprintsstuff/OxyConvert/releases/latest)** page. See the [0.2.1 release notes](docs/releases/v0.2.1.md).
 
 | Platform | Format | Description |
 |---|---|---|
@@ -278,7 +278,7 @@ cargo build --release --target aarch64-apple-darwin
 cargo build --release --target x86_64-apple-darwin
 
 # Package universal .dmg
-packaging/macos/make_app.sh 0.2.0
+packaging/macos/make_app.sh 0.2.1
 ```
 
 ---
