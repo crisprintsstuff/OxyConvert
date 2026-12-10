@@ -1,6 +1,6 @@
 //! ZBrush ZScript / ZPlugin transpiler to OxyBrush Python (.oxyaddon).
 
-use crate::converters::{ConversionOptions, ConversionResult, ScriptConverter};
+use crate::converters::{ConversionOptions, ConversionReport, ConversionResult, ScriptConverter};
 use crate::package::manifest::{AddonCategory, AddonManifest, SourceEcosystem, UiBinding};
 use regex::Regex;
 
@@ -8,8 +8,7 @@ pub struct ZBrushConverter;
 
 impl ScriptConverter for ZBrushConverter {
     fn convert(&self, source: &str, options: &ConversionOptions) -> ConversionResult {
-        let mut warnings = Vec::new();
-        let mut mapped_calls = Vec::new();
+        let mut report = ConversionReport::default();
 
         // 1. Extract metadata from comments and button headers
         let meta = extract_zscript_metadata(source);
@@ -48,12 +47,8 @@ impl ScriptConverter for ZBrushConverter {
         let category = options.category.unwrap_or(detect_zscript_category(source));
 
         // 2. Parse commands and transpile to Python
-        let python_body = transpile_zscript_body(
-            source,
-            &mut warnings,
-            &mut mapped_calls,
-            options.include_original_as_comment,
-        );
+        let python_body =
+            transpile_zscript_body(source, &mut report, options.include_original_as_comment);
 
         // 3. Assemble complete python script with OxyBrush SDK boilerplate
         let full_script = format!(
@@ -134,20 +129,14 @@ if __name__ == "__main__":
             ..Default::default()
         };
 
-        let wasm_def = if options.runtime == crate::converters::wasm::PluginRuntime::Wasm {
-            Some(crate::converters::wasm::WasmPluginDefinition::from_source(
-                source, &manifest,
-            ))
-        } else {
-            None
-        };
+        report.finish(options.runtime);
 
         ConversionResult {
             manifest,
             python_code: full_script,
-            wasm_definition: wasm_def,
-            warnings,
-            mapped_calls,
+            wat_code: None,
+            source_text: None,
+            report,
             source_ecosystem: SourceEcosystem::Zbrush,
         }
     }
@@ -159,8 +148,7 @@ pub fn convert_zbrush_zsc(
     filename: &str,
     options: &ConversionOptions,
 ) -> ConversionResult {
-    let mut warnings = Vec::new();
-    let mut mapped_calls = Vec::new();
+    let mut report = ConversionReport::default();
 
     let stem = std::path::Path::new(filename)
         .file_stem()
@@ -194,16 +182,14 @@ pub fn convert_zbrush_zsc(
 
     // Check if it's a valid ZSC header
     if bytes.starts_with(b"ZBrush File") {
-        mapped_calls.push("Verified Pixologic ZBrush compiled binary (.zsc) header".into());
+        report.review("Recognized the compiled ZBrush file header.");
     } else {
-        warnings.push(
-            "File has .zsc extension but does not begin with standard ZBrush magic bytes".into(),
-        );
+        report
+            .skipped("File has .zsc extension but does not begin with standard ZBrush magic bytes");
     }
 
-    mapped_calls.push(format!(
-        "Extracted ZBrush plugin entrypoint for '{addon_name}'"
-    ));
+    report
+        .review("Compiled ZScript needs a manual port. The generated Python is a starting script.");
 
     let full_script = format!(
         r#""""
@@ -285,20 +271,14 @@ if __name__ == "__main__":
         ..Default::default()
     };
 
-    let wasm_def = if options.runtime == crate::converters::wasm::PluginRuntime::Wasm {
-        Some(crate::converters::wasm::WasmPluginDefinition::from_source(
-            filename, &manifest,
-        ))
-    } else {
-        None
-    };
+    report.finish(options.runtime);
 
     ConversionResult {
         manifest,
         python_code: full_script,
-        wasm_definition: wasm_def,
-        warnings,
-        mapped_calls,
+        wat_code: None,
+        source_text: None,
+        report,
         source_ecosystem: SourceEcosystem::Zbrush,
     }
 }
@@ -397,7 +377,7 @@ pub fn convert_zbrush_zip(
     }
 
     // 1. If there is a text ZScript, convert it with ZBrushConverter
-    if let Some((_txt_name, txt_bytes)) = txt_scripts.first() {
+    if let Some((_, txt_bytes)) = txt_scripts.first() {
         let script_str = String::from_utf8_lossy(txt_bytes);
         let mut opts = options.clone();
         if opts.addon_name.is_none() {
@@ -406,8 +386,9 @@ pub fn convert_zbrush_zip(
         if opts.addon_version.is_none() {
             opts.addon_version = extracted_version;
         }
-        let res = ZBrushConverter.convert(&script_str, &opts);
-        return Ok((res, extra_files));
+        let mut result = ZBrushConverter.convert(&script_str, &opts);
+        result.source_text = Some(script_str.into_owned());
+        return Ok((result, extra_files));
     }
 
     // 2. If there is a compiled .zsc file, convert it
@@ -531,8 +512,7 @@ fn detect_zscript_category(source: &str) -> AddonCategory {
 
 fn transpile_zscript_body(
     source: &str,
-    warnings: &mut Vec<String>,
-    mapped_calls: &mut Vec<String>,
+    report: &mut ConversionReport,
     include_comments: bool,
 ) -> String {
     let mut out_lines = Vec::new();
@@ -547,7 +527,8 @@ fn transpile_zscript_body(
     let varset_re = Regex::new(r#"\[VarSet\s*,\s*([a-zA-Z0-9_]+)\s*,\s*([^\]]+)\]"#).unwrap();
     let stroke_re = Regex::new(r#"\[CanvasStroke\s*,\s*([^\]]+)\]"#).unwrap();
 
-    for line in source.lines() {
+    for (index, line) in source.lines().enumerate() {
+        report.at_line(index + 1);
         let trimmed = line.trim();
         if trimmed.is_empty() {
             continue;
@@ -568,7 +549,7 @@ fn transpile_zscript_body(
         if let Some(caps) = filenameset_re.captures(trimmed) {
             let filename = caps.get(1).unwrap().as_str().to_string();
             last_file_name_set = Some(filename.clone());
-            mapped_calls.push(format!(
+            report.translated(format!(
                 "[FileNameSetNext, \"{filename}\"] -> staged file path"
             ));
             continue;
@@ -577,7 +558,7 @@ fn transpile_zscript_body(
         // IPress
         if let Some(caps) = ipress_re.captures(trimmed) {
             let target = caps.get(1).unwrap().as_str();
-            let py = map_ipress(target, &mut last_file_name_set, warnings, mapped_calls);
+            let py = map_ipress(target, &mut last_file_name_set, report);
             out_lines.push(py);
             continue;
         }
@@ -586,7 +567,7 @@ fn transpile_zscript_body(
         if let Some(caps) = iset_re.captures(trimmed) {
             let target = caps.get(1).unwrap().as_str();
             let val_str = caps.get(2).unwrap().as_str().trim();
-            let py = map_iset(target, val_str, warnings, mapped_calls);
+            let py = map_iset(target, val_str, report);
             out_lines.push(py);
             continue;
         }
@@ -595,12 +576,12 @@ fn transpile_zscript_body(
         if let Some(caps) = subtool_select_re.captures(trimmed) {
             let arg = caps.get(1).unwrap().as_str().trim().trim_matches('"');
             if let Ok(idx) = arg.parse::<i32>() {
-                mapped_calls.push(format!(
+                report.translated(format!(
                     "[SubToolSelect, {idx}] -> app.select_piece(index={idx})"
                 ));
                 out_lines.push(format!("app.select_piece(index={idx})"));
             } else {
-                mapped_calls.push(format!(
+                report.translated(format!(
                     "[SubToolSelect, \"{arg}\"] -> app.select_piece(name=\"{arg}\")"
                 ));
                 out_lines.push(format!("app.select_piece(name=\"{arg}\")"));
@@ -611,7 +592,7 @@ fn transpile_zscript_body(
         // Note / MessageOK
         if let Some(caps) = note_re.captures(trimmed) {
             let msg = caps.get(1).unwrap().as_str();
-            mapped_calls.push(format!("[Note, \"{msg}\"] -> print(...)"));
+            report.translated(format!("[Note, \"{msg}\"] -> print(...)"));
             out_lines.push(format!("print(\"[ZScript Note] {}\")", msg));
             continue;
         }
@@ -620,20 +601,14 @@ fn transpile_zscript_body(
         if let Some(caps) = varset_re.captures(trimmed) {
             let var = caps.get(1).unwrap().as_str();
             let val = caps.get(2).unwrap().as_str().trim();
-            mapped_calls.push(format!("[VarSet, {var}, {val}] -> python assignment"));
+            report.translated(format!("[VarSet, {var}, {val}] -> python assignment"));
             out_lines.push(format!("{var} = {val}"));
             continue;
         }
 
         // CanvasStroke
-        if let Some(_caps) = stroke_re.captures(trimmed) {
-            mapped_calls.push("[CanvasStroke, ...] -> app.apply_stroke(...)".to_string());
-            out_lines
-                .push("# Simulated ZBrush canvas stroke mapped to OxyBrush stroke".to_string());
-            out_lines.push(
-                "app.apply_stroke(points=[[0.0, 0.0, 0.0], [0.1, 0.1, 0.0]], space='world')"
-                    .to_string(),
-            );
+        if stroke_re.is_match(trimmed) {
+            report.skipped("CanvasStroke needs a manual port of its stroke coordinates.");
             continue;
         }
 
@@ -644,7 +619,7 @@ fn transpile_zscript_body(
 
         // Fallback for unmapped ZScript expressions
         if trimmed.starts_with('[') {
-            warnings.push(format!("Unmapped ZScript command: {trimmed}"));
+            report.skipped(format!("Unmapped ZScript command: {trimmed}"));
             out_lines.push(format!("# [Unmapped ZScript]: {trimmed}"));
         }
     }
@@ -661,55 +636,53 @@ fn transpile_zscript_body(
 fn map_ipress(
     target: &str,
     last_file: &mut Option<String>,
-    warnings: &mut Vec<String>,
-    mapped_calls: &mut Vec<String>,
+    report: &mut ConversionReport,
 ) -> String {
     let lower = target.to_lowercase();
 
     // Subdivision
     if lower.contains("tool:geometry:divide") || lower.ends_with(":divide") {
-        mapped_calls.push("Tool:Geometry:Divide -> app.subdivide(smooth=True)".to_string());
+        report.translated("Tool:Geometry:Divide -> app.subdivide(smooth=True)".to_string());
         return "app.subdivide(smooth=True)".to_string();
     }
     if lower.contains("lower res") || lower.contains(":sdiv -1") {
-        mapped_calls.push("Subdivision down -> app.subdivide()".to_string());
-        return "# OxyBrush active multires level adjust\nprint('Adjusted multires level')"
-            .to_string();
+        report.skipped("Lowering the subdivision level needs a manual port.");
+        return "# Lower the subdivision level manually".into();
     }
 
     // Remeshing / Dynamesh / ClayPolish
     if lower.contains("dynamesh") || lower.contains("claypolish") || lower.contains("remesh") {
-        mapped_calls.push(format!("{target} -> app.voxel_remesh()"));
+        report.translated(format!("{target} -> app.voxel_remesh()"));
         return "app.voxel_remesh(voxel_size=0.03)".to_string();
     }
 
     // Decimation Master
     if lower.contains("decimat") {
-        mapped_calls.push(format!("{target} -> app.decimate()"));
+        report.translated(format!("{target} -> app.decimate()"));
         return "app.decimate(keep_percent=20.0)".to_string();
     }
 
     // Masking
     if lower.contains("masking:clear") || lower.contains("clearmask") {
-        mapped_calls.push("Masking:Clear -> app.mask('clear')".to_string());
+        report.translated("Masking:Clear -> app.mask('clear')".to_string());
         return "app.mask('clear')".to_string();
     }
     if lower.contains("masking:inverse") || lower.contains("invertmask") {
-        mapped_calls.push("Masking:Inverse -> app.mask('invert')".to_string());
+        report.translated("Masking:Inverse -> app.mask('invert')".to_string());
         return "app.mask('invert')".to_string();
     }
     if lower.contains("masking:sharpen") {
-        mapped_calls.push("Masking:Sharpen -> app.mask('sharpen')".to_string());
+        report.translated("Masking:Sharpen -> app.mask('sharpen')".to_string());
         return "app.mask('sharpen')".to_string();
     }
     if lower.contains("masking:blur") {
-        mapped_calls.push("Masking:Blur -> app.mask('blur')".to_string());
+        report.translated("Masking:Blur -> app.mask('blur')".to_string());
         return "app.mask('blur')".to_string();
     }
 
     // Symmetry
     if lower.contains("transform:activate symmetry") || lower.ends_with(":symmetry") {
-        mapped_calls.push("Transform:Activate Symmetry -> app.set_symmetry(x=True)".to_string());
+        report.translated("Transform:Activate Symmetry -> app.set_symmetry(x=True)".to_string());
         return "app.set_symmetry(x=True)".to_string();
     }
 
@@ -731,48 +704,43 @@ fn map_ipress(
             "polish" | "hpolish" => "Polish",
             _ => "Clay",
         };
-        mapped_calls.push(format!("{target} -> app.select_brush('{oxy_brush}')"));
+        report.translated(format!("{target} -> app.select_brush('{oxy_brush}')"));
         return format!("app.select_brush('{oxy_brush}')");
     }
 
     // Export / Import
     if lower.contains("tool:export") || lower.ends_with(":export") {
         let path = last_file.take().unwrap_or_else(|| "export.obj".to_string());
-        mapped_calls.push(format!("Tool:Export -> app.export_mesh('{path}')"));
+        report.translated(format!("Tool:Export -> app.export_mesh('{path}')"));
         return format!("app.export_mesh('{path}')");
     }
     if lower.contains("tool:import") || lower.ends_with(":import") {
         let path = last_file.take().unwrap_or_else(|| "import.obj".to_string());
-        mapped_calls.push(format!("Tool:Import -> app.import_file('{path}')"));
+        report.translated(format!("Tool:Import -> app.import_file('{path}')"));
         return format!("app.import_file('{path}')");
     }
 
     // Undo / Redo
     if lower.contains("edit:tool:undo") || lower.ends_with(":undo") {
-        mapped_calls.push("Undo -> app.undo()".to_string());
+        report.translated("Undo -> app.undo()".to_string());
         return "app.undo()".to_string();
     }
     if lower.contains("edit:tool:redo") || lower.ends_with(":redo") {
-        mapped_calls.push("Redo -> app.redo()".to_string());
+        report.translated("Redo -> app.redo()".to_string());
         return "app.redo()".to_string();
     }
 
-    warnings.push(format!("Unhandled IPress target: {target}"));
+    report.skipped(format!("Unhandled IPress target: {target}"));
     format!("# [IPress]: {target}")
 }
 
-fn map_iset(
-    target: &str,
-    val_str: &str,
-    warnings: &mut Vec<String>,
-    mapped_calls: &mut Vec<String>,
-) -> String {
+fn map_iset(target: &str, val_str: &str, report: &mut ConversionReport) -> String {
     let lower = target.to_lowercase();
 
     // Brush Size
     if lower.contains("draw:draw size") || lower.ends_with(":draw size") {
         let size = val_str.parse::<f32>().unwrap_or(32.0);
-        mapped_calls.push(format!("{target} -> app.set_brush(size={size})"));
+        report.translated(format!("{target} -> app.set_brush(size={size})"));
         return format!("app.set_brush(size={size})");
     }
 
@@ -780,18 +748,18 @@ fn map_iset(
     if lower.contains("z intensity") {
         let z_val = val_str.parse::<f32>().unwrap_or(50.0);
         let strength = (z_val / 100.0).clamp(0.01, 1.0);
-        mapped_calls.push(format!("{target} -> app.set_brush(strength={strength:.2})"));
+        report.translated(format!("{target} -> app.set_brush(strength={strength:.2})"));
         return format!("app.set_brush(strength={strength:.2})");
     }
 
     // Dynamesh resolution
     if lower.contains("dynamesh:resolution") {
         let res = val_str.parse::<i32>().unwrap_or(128);
-        mapped_calls.push(format!("{target} -> staged dynamesh resolution {res}"));
+        report.translated(format!("{target} -> staged dynamesh resolution {res}"));
         return format!("# Set voxel remesh resolution\nremesh_res = {res}");
     }
 
-    warnings.push(format!("Unhandled ISet target: {target} = {val_str}"));
+    report.skipped(format!("Unhandled ISet target: {target} = {val_str}"));
     format!("# [ISet]: {target} = {val_str}")
 }
 

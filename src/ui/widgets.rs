@@ -75,23 +75,53 @@ pub(crate) fn code_pane(
     text: &mut String,
     editable: bool,
     hint: &str,
+    jump_to_line: Option<usize>,
 ) -> Response {
     let height = ui.available_height().max(20.0);
     egui::ScrollArea::vertical()
         .id_salt(id)
         .max_height(height)
         .show(ui, |ui| {
-            ui.add(
-                egui::TextEdit::multiline(text)
-                    .code_editor()
-                    .frame(egui::Frame::NONE)
-                    .margin(Margin::symmetric(1, 5))
-                    .desired_width(f32::INFINITY)
-                    .min_size(vec2(0.0, height))
-                    .desired_rows(1)
-                    .hint_text(hint)
-                    .interactive(editable),
-            )
+            let line_range = jump_to_line.and_then(|line| {
+                let mut rows = text.split_inclusive('\n');
+                let start: usize = rows
+                    .by_ref()
+                    .take(line.saturating_sub(1))
+                    .map(|row| row.chars().count())
+                    .sum();
+                let length = rows.next()?.trim_end_matches(['\r', '\n']).chars().count();
+                Some((start, length))
+            });
+            let mut output = egui::TextEdit::multiline(text)
+                .code_editor()
+                .frame(egui::Frame::NONE)
+                .margin(Margin::symmetric(1, 5))
+                .desired_width(f32::INFINITY)
+                .min_size(vec2(0.0, height))
+                .desired_rows(1)
+                .hint_text(hint)
+                .interactive(editable)
+                .show(ui);
+            if let Some((start, length)) = line_range {
+                let cursor = egui::text::CCursor::new(start);
+                let target = output
+                    .galley
+                    .pos_from_cursor(cursor)
+                    .translate(output.galley_pos.to_vec2());
+                ui.scroll_to_rect(target, Some(egui::Align::Center));
+                if editable {
+                    output
+                        .state
+                        .cursor
+                        .set_char_range(Some(egui::text::CCursorRange::two(
+                            cursor,
+                            egui::text::CCursor::new(start + length),
+                        )));
+                    output.state.store(ui.ctx(), output.response.id);
+                    output.response.request_focus();
+                }
+            }
+            output.response.response
         })
         .inner
 }

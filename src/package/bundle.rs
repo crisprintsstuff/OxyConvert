@@ -1,10 +1,11 @@
 //! Packing, unpacking, reading, and writing `.oxyaddon` archives.
 
+use crate::converters::wasm::PluginRuntime;
 use crate::package::manifest::AddonManifest;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{self, File};
 use std::io::{self, Cursor, Read, Write};
-use std::path::Path;
+use std::path::{Component, Path, PathBuf};
 use zip::write::SimpleFileOptions;
 use zip::{ZipArchive, ZipWriter};
 
@@ -83,6 +84,61 @@ impl AddonPackage {
         }
     }
 
+    pub fn runtime(&self) -> PluginRuntime {
+        let declared = self
+            .extra_files
+            .get(PLUGIN_JSON_FILENAME)
+            .and_then(|bytes| std::str::from_utf8(bytes).ok())
+            .and_then(|text| oxy_plugin::addon::manifest_kind(text).ok());
+        if let Some((kind, _)) = declared {
+            return match kind {
+                oxy_plugin::addon::AddonKind::Python => PluginRuntime::Python,
+                oxy_plugin::addon::AddonKind::Wasm => PluginRuntime::Wasm,
+            };
+        }
+        if self.wat_script.is_some() || self.extra_files.contains_key("plugin.wasm") {
+            PluginRuntime::Wasm
+        } else {
+            PluginRuntime::Python
+        }
+    }
+
+    /// Check the exact archive with the same loader used by OxyBrush.
+    pub(crate) fn validated_archive(
+        &self,
+    ) -> Result<(Vec<u8>, oxy_plugin::addon::AddonInfo), String> {
+        let bytes = self.to_bytes().map_err(|error| error.to_string())?;
+        let (info, files) = oxy_plugin::addon::inspect(&bytes)?;
+        let mut paths = BTreeSet::new();
+        for (path, _) in files {
+            // The destination might use a case-insensitive filesystem. Compare
+            // normalized relative paths so an entry cannot overwrite metadata.
+            let normalized: PathBuf = Path::new(&path.to_lowercase())
+                .components()
+                .filter_map(|component| match component {
+                    Component::Normal(name) => Some(name),
+                    _ => None,
+                })
+                .collect();
+            if normalized.as_os_str().is_empty() || !paths.insert(normalized) {
+                return Err(format!("Conflicting file path in add-on: {path}"));
+            }
+        }
+        for path in &paths {
+            if path
+                .ancestors()
+                .skip(1)
+                .any(|parent| paths.contains(parent))
+            {
+                return Err(format!(
+                    "An add-on file is used as a folder: {}",
+                    path.display()
+                ));
+            }
+        }
+        Ok((bytes, info))
+    }
+
     /// Read an `.oxyaddon` from a file path (either a `.oxyaddon` zip file or an unpacked directory).
     pub fn open(path: impl AsRef<Path>) -> Result<Self, BundleError> {
         let p = path.as_ref();
@@ -118,25 +174,49 @@ impl AddonPackage {
 
             if name == MANIFEST_FILENAME {
                 manifest_bytes = Some(buf);
-            } else if name == PLUGIN_JSON_FILENAME {
-                // If manifest.json is not present, plugin_json can be fallback
-                if manifest_bytes.is_none() {
-                    manifest_bytes = Some(buf.clone());
-                }
-                files.insert(name, buf);
             } else {
                 files.insert(name, buf);
             }
         }
 
-        let raw_manifest = manifest_bytes.ok_or(BundleError::MissingManifest)?;
-        let manifest: AddonManifest = serde_json::from_slice(&raw_manifest)?;
-
-        let entry_name = &manifest.entry_point;
+        let native = files.get(PLUGIN_JSON_FILENAME);
+        let kind = native
+            .and_then(|bytes| std::str::from_utf8(bytes).ok())
+            .and_then(|text| oxy_plugin::addon::manifest_kind(text).ok());
+        let is_wasm = match &kind {
+            Some((kind, _)) => *kind == oxy_plugin::addon::AddonKind::Wasm,
+            None => files.contains_key("plugin.wat") || files.contains_key("plugin.wasm"),
+        };
+        let manifest = if let Some(bytes) = manifest_bytes {
+            serde_json::from_slice(&bytes)?
+        } else {
+            let fields: serde_json::Value =
+                serde_json::from_slice(native.ok_or(BundleError::MissingManifest)?)?;
+            let mut manifest = AddonManifest::default();
+            for (key, value) in [
+                ("name", &mut manifest.name),
+                ("version", &mut manifest.version),
+                ("author", &mut manifest.author),
+                ("description", &mut manifest.description),
+            ] {
+                if let Some(text) = fields[key].as_str() {
+                    *value = text.to_owned();
+                }
+            }
+            manifest.id = fields["id"]
+                .as_str()
+                .filter(|id| !id.is_empty())
+                .unwrap_or(&manifest.name)
+                .to_owned();
+            if let Some((_, Some(entry))) = kind {
+                manifest.entry_point = entry;
+            }
+            manifest
+        };
         let script_bytes = files
-            .remove(entry_name)
-            .ok_or_else(|| BundleError::MissingEntryPoint(entry_name.clone()))?;
-
+            .remove(&manifest.entry_point)
+            .or_else(|| is_wasm.then(Vec::new))
+            .ok_or_else(|| BundleError::MissingEntryPoint(manifest.entry_point.clone()))?;
         let main_script = String::from_utf8(script_bytes)
             .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
 
@@ -164,10 +244,13 @@ impl AddonPackage {
         let manifest: AddonManifest = serde_json::from_str(&manifest_content)?;
 
         let entry_path = dir.join(&manifest.entry_point);
-        if !entry_path.is_file() {
+        let main_script = if entry_path.is_file() {
+            fs::read_to_string(&entry_path)?
+        } else if dir.join("plugin.wat").is_file() || dir.join("plugin.wasm").is_file() {
+            String::new()
+        } else {
             return Err(BundleError::MissingEntryPoint(manifest.entry_point.clone()));
-        }
-        let main_script = fs::read_to_string(&entry_path)?;
+        };
 
         let icon_path = dir.join("icon.png");
         let icon_png = if icon_path.is_file() {
@@ -240,8 +323,10 @@ impl AddonPackage {
         }
 
         // 2b. Write main python script
-        zip.start_file(&self.manifest.entry_point, options)?;
-        zip.write_all(self.main_script.as_bytes())?;
+        if self.runtime() == PluginRuntime::Python || !self.main_script.is_empty() {
+            zip.start_file(&self.manifest.entry_point, options)?;
+            zip.write_all(self.main_script.as_bytes())?;
+        }
 
         // 3. Write optional icon
         if let Some(icon) = &self.icon_png {
@@ -277,11 +362,13 @@ impl AddonPackage {
         }
 
         // main script
-        let script_path = d.join(&self.manifest.entry_point);
-        if let Some(parent) = script_path.parent() {
-            fs::create_dir_all(parent)?;
+        if self.runtime() == PluginRuntime::Python || !self.main_script.is_empty() {
+            let script_path = d.join(&self.manifest.entry_point);
+            if let Some(parent) = script_path.parent() {
+                fs::create_dir_all(parent)?;
+            }
+            fs::write(script_path, &self.main_script)?;
         }
-        fs::write(script_path, &self.main_script)?;
 
         // icon
         if let Some(icon) = &self.icon_png {
@@ -322,14 +409,18 @@ impl AddonPackage {
             return Ok(serde_json::to_vec_pretty(&fields)?);
         }
 
-        let json = if let Some(wat) = &self.wat_script {
-            let definition =
-                crate::converters::wasm::WasmPluginDefinition::from_source(wat, &self.manifest);
-            definition.to_plugin_json(&self.manifest.safe_stem())
-        } else {
-            self.manifest.to_plugin_json()
-        };
-        Ok(json.into_bytes())
+        if self.runtime() == PluginRuntime::Wasm {
+            return Ok(serde_json::to_vec_pretty(&serde_json::json!({
+                "id": self.manifest.safe_stem(),
+                "name": self.manifest.name,
+                "version": self.manifest.version,
+                "description": self.manifest.description,
+                "kind": "wasm",
+                "api": 1,
+                "commands": [{"id": "apply", "label": "Apply"}],
+            }))?);
+        }
+        Ok(self.manifest.to_plugin_json().into_bytes())
     }
 
     fn companion_files(&self) -> impl Iterator<Item = (&str, &[u8])> {
@@ -378,6 +469,21 @@ fn scan_directory_files(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn package_check_rejects_entry_paths_that_conflict_with_manifest() {
+        for entry in ["./plugin.json", "Plugin.JSON", "plugin.json/main.py"] {
+            let manifest = AddonManifest {
+                entry_point: entry.into(),
+                ..Default::default()
+            };
+            let package = AddonPackage::new(manifest, "print('hello')");
+            assert!(
+                package.validated_archive().is_err(),
+                "{entry} passed validation"
+            );
+        }
+    }
 
     #[test]
     fn test_package_roundtrip() {

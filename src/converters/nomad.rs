@@ -1,6 +1,6 @@
 //! Nomad Sculpt JavaScript / JSON preset transpiler to OxyBrush Python (.oxyaddon).
 
-use crate::converters::{ConversionOptions, ConversionResult, ScriptConverter};
+use crate::converters::{ConversionOptions, ConversionReport, ConversionResult, ScriptConverter};
 use crate::package::manifest::{AddonCategory, AddonManifest, SourceEcosystem, UiBinding};
 use regex::Regex;
 use serde_json::Value;
@@ -9,21 +9,15 @@ pub struct NomadConverter;
 
 impl ScriptConverter for NomadConverter {
     fn convert(&self, source: &str, options: &ConversionOptions) -> ConversionResult {
-        let mut warnings = Vec::new();
-        let mut mapped_calls = Vec::new();
+        let mut report = ConversionReport::default();
 
         // Check if input is a JSON preset/tool file or a JS script
         let is_json = source.trim_start().starts_with('{');
 
         let (meta, python_body) = if is_json {
-            parse_nomad_json(source, &mut warnings, &mut mapped_calls)
+            parse_nomad_json(source, &mut report)
         } else {
-            parse_nomad_js(
-                source,
-                &mut warnings,
-                &mut mapped_calls,
-                options.include_original_as_comment,
-            )
+            parse_nomad_js(source, &mut report, options.include_original_as_comment)
         };
 
         let addon_name = options
@@ -139,20 +133,14 @@ if __name__ == "__main__":
             ..Default::default()
         };
 
-        let wasm_def = if options.runtime == crate::converters::wasm::PluginRuntime::Wasm {
-            Some(crate::converters::wasm::WasmPluginDefinition::from_source(
-                source, &manifest,
-            ))
-        } else {
-            None
-        };
+        report.finish(options.runtime);
 
         ConversionResult {
             manifest,
             python_code: full_script,
-            wasm_definition: wasm_def,
-            warnings,
-            mapped_calls,
+            wat_code: None,
+            source_text: None,
+            report,
             source_ecosystem: SourceEcosystem::Nomad,
         }
     }
@@ -166,11 +154,7 @@ struct NomadMeta {
     description: Option<String>,
 }
 
-fn parse_nomad_json(
-    source: &str,
-    warnings: &mut Vec<String>,
-    mapped_calls: &mut Vec<String>,
-) -> (NomadMeta, String) {
+fn parse_nomad_json(source: &str, report: &mut ConversionReport) -> (NomadMeta, String) {
     let mut meta = NomadMeta::default();
     let mut out_lines = Vec::new();
 
@@ -190,7 +174,7 @@ fn parse_nomad_json(
             // Extract tool
             if let Some(tool) = v.get("tool").and_then(|t| t.as_str()) {
                 let oxy_brush = map_nomad_tool(tool);
-                mapped_calls.push(format!(
+                report.translated(format!(
                     "Nomad tool '{tool}' -> app.select_brush('{oxy_brush}')"
                 ));
                 out_lines.push(format!("app.select_brush('{oxy_brush}')"));
@@ -209,28 +193,47 @@ fn parse_nomad_json(
                     .filter(|s| !s.is_empty())
                     .collect::<Vec<_>>()
                     .join(", ");
-                mapped_calls.push(format!("Nomad brush settings -> app.set_brush({args})"));
+                report.translated(format!("Nomad brush settings -> app.set_brush({args})"));
                 out_lines.push(format!("app.set_brush({args})"));
             }
 
             // Remesh
             if let Some(remesh) = v.get("remesh").and_then(|r| r.as_f64()) {
-                mapped_calls.push(format!(
+                report.translated(format!(
                     "Nomad remesh {remesh} -> app.voxel_remesh(voxel_size={remesh})"
                 ));
                 out_lines.push(format!("app.voxel_remesh(voxel_size={remesh})"));
             }
 
             // Symmetry
+            if let Some(fields) = v.as_object() {
+                for key in fields.keys() {
+                    if ![
+                        "name",
+                        "author",
+                        "description",
+                        "tool",
+                        "radius",
+                        "intensity",
+                        "remesh",
+                        "symmetryX",
+                    ]
+                    .contains(&key.as_str())
+                    {
+                        report.skipped(format!("Nomad preset field {key} has no mapping."));
+                    }
+                }
+            }
             if let Some(sym_x) = v.get("symmetryX").and_then(|s| s.as_bool()) {
-                mapped_calls.push(format!(
+                report.translated(format!(
                     "Nomad symmetryX {sym_x} -> app.set_symmetry(x={sym_x})"
                 ));
                 out_lines.push(format!("app.set_symmetry(x={sym_x})"));
             }
         }
         Err(e) => {
-            warnings.push(format!("Failed to parse Nomad JSON: {e}"));
+            report.at_line(e.line().max(1));
+            report.skipped(format!("Failed to parse Nomad JSON: {e}"));
         }
     }
 
@@ -248,8 +251,7 @@ fn parse_nomad_json(
 
 fn parse_nomad_js(
     source: &str,
-    warnings: &mut Vec<String>,
-    mapped_calls: &mut Vec<String>,
+    report: &mut ConversionReport,
     include_comments: bool,
 ) -> (NomadMeta, String) {
     let mut meta = NomadMeta::default();
@@ -274,7 +276,8 @@ fn parse_nomad_js(
     let primitive_re = Regex::new(r#"nomad\.addPrimitive\s*\(\s*['"]([^'"]+)['"]"#).unwrap();
     let export_re = Regex::new(r#"nomad\.export\s*\(\s*\{?[^'"]*['"]?([^'"}]+)"#).unwrap();
 
-    for line in source.lines() {
+    for (index, line) in source.lines().enumerate() {
+        report.at_line(index + 1);
         let trimmed = line.trim();
         if trimmed.is_empty() {
             continue;
@@ -293,7 +296,7 @@ fn parse_nomad_js(
         // Remesh
         if let Some(caps) = remesh_re.captures(trimmed) {
             let size = caps.get(1).map(|m| m.as_str()).unwrap_or("0.03");
-            mapped_calls.push(format!(
+            report.translated(format!(
                 "nomad.remesh -> app.voxel_remesh(voxel_size={size})"
             ));
             out_lines.push(format!("app.voxel_remesh(voxel_size={size})"));
@@ -303,7 +306,7 @@ fn parse_nomad_js(
         // Decimate
         if let Some(caps) = decimate_re.captures(trimmed) {
             let ratio = caps.get(1).map(|m| m.as_str()).unwrap_or("50.0");
-            mapped_calls.push(format!(
+            report.translated(format!(
                 "nomad.decimate -> app.decimate(keep_percent={ratio})"
             ));
             out_lines.push(format!("app.decimate(keep_percent={ratio})"));
@@ -314,7 +317,7 @@ fn parse_nomad_js(
         if let Some(caps) = brush_re.captures(trimmed) {
             let bname = caps.get(1).unwrap().as_str();
             let oxy = map_nomad_tool(bname);
-            mapped_calls.push(format!(
+            report.translated(format!(
                 "nomad.setBrush('{bname}') -> app.select_brush('{oxy}')"
             ));
             out_lines.push(format!("app.select_brush('{oxy}')"));
@@ -324,7 +327,7 @@ fn parse_nomad_js(
         // Primitive
         if let Some(caps) = primitive_re.captures(trimmed) {
             let prim = caps.get(1).unwrap().as_str();
-            mapped_calls.push(format!(
+            report.translated(format!(
                 "nomad.addPrimitive('{prim}') -> app.add_primitive('{prim}')"
             ));
             out_lines.push(format!("app.add_primitive('{prim}')"));
@@ -334,7 +337,7 @@ fn parse_nomad_js(
         // Export
         if let Some(caps) = export_re.captures(trimmed) {
             let path = caps.get(1).unwrap().as_str();
-            mapped_calls.push(format!(
+            report.translated(format!(
                 "nomad.export('{path}') -> app.export_mesh('{path}')"
             ));
             out_lines.push(format!("app.export_mesh('{path}')"));
@@ -343,19 +346,19 @@ fn parse_nomad_js(
 
         // Mask
         if trimmed.contains("nomad.mask.clear") {
-            mapped_calls.push("nomad.mask.clear() -> app.mask('clear')".into());
+            report.translated("nomad.mask.clear() -> app.mask('clear')");
             out_lines.push("app.mask('clear')".into());
             continue;
         }
         if trimmed.contains("nomad.mask.invert") {
-            mapped_calls.push("nomad.mask.invert() -> app.mask('invert')".into());
+            report.translated("nomad.mask.invert() -> app.mask('invert')");
             out_lines.push("app.mask('invert')".into());
             continue;
         }
 
         // Symmetry
         if trimmed.contains("nomad.symmetry") {
-            mapped_calls.push("nomad.symmetry -> app.set_symmetry(x=True)".into());
+            report.translated("nomad.symmetry -> app.set_symmetry(x=True)");
             out_lines.push("app.set_symmetry(x=True)".into());
             continue;
         }
@@ -369,7 +372,7 @@ fn parse_nomad_js(
             continue;
         }
 
-        warnings.push(format!("Unhandled Nomad expression: {trimmed}"));
+        report.skipped(format!("Unhandled Nomad expression: {trimmed}"));
         out_lines.push(format!("# [Unmapped Nomad]: {trimmed}"));
     }
 

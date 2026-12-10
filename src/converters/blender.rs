@@ -1,6 +1,6 @@
 //! Blender Python (`bpy`) addon transpiler to OxyBrush Python (.oxyaddon).
 
-use crate::converters::{ConversionOptions, ConversionResult, ScriptConverter};
+use crate::converters::{ConversionOptions, ConversionReport, ConversionResult, ScriptConverter};
 use crate::package::manifest::{AddonCategory, AddonManifest, SourceEcosystem, UiBinding};
 use regex::Regex;
 
@@ -8,8 +8,7 @@ pub struct BlenderConverter;
 
 impl ScriptConverter for BlenderConverter {
     fn convert(&self, source: &str, options: &ConversionOptions) -> ConversionResult {
-        let mut warnings = Vec::new();
-        let mut mapped_calls = Vec::new();
+        let mut report = ConversionReport::default();
 
         // 1. Extract bl_info dictionary
         let bl_info = extract_bl_info(source);
@@ -53,12 +52,8 @@ impl ScriptConverter for BlenderConverter {
             .unwrap_or(AddonCategory::Sculpting);
 
         // 2. Transpile bpy operations to oxybrush SDK
-        let python_body = transpile_blender_body(
-            source,
-            &mut warnings,
-            &mut mapped_calls,
-            options.include_original_as_comment,
-        );
+        let python_body =
+            transpile_blender_body(source, &mut report, options.include_original_as_comment);
 
         let full_script = format!(
             r#""""
@@ -138,20 +133,14 @@ if __name__ == "__main__":
             ..Default::default()
         };
 
-        let wasm_def = if options.runtime == crate::converters::wasm::PluginRuntime::Wasm {
-            Some(crate::converters::wasm::WasmPluginDefinition::from_source(
-                source, &manifest,
-            ))
-        } else {
-            None
-        };
+        report.finish(options.runtime);
 
         ConversionResult {
             manifest,
             python_code: full_script,
-            wasm_definition: wasm_def,
-            warnings,
-            mapped_calls,
+            wat_code: None,
+            source_text: None,
+            report,
             source_ecosystem: SourceEcosystem::Blender,
         }
     }
@@ -189,7 +178,9 @@ pub fn convert_blender_zip(
         .or_else(|| py_files.first().map(|(_, t)| t.clone()))
         .ok_or_else(|| "No Python (.py) files found in Blender addon .zip".to_string())?;
 
-    Ok(BlenderConverter.convert(&source, options))
+    let mut result = BlenderConverter.convert(&source, options);
+    result.source_text = Some(source);
+    Ok(result)
 }
 
 #[derive(Default)]
@@ -262,15 +253,15 @@ fn map_blender_category(cat: &str) -> AddonCategory {
 
 fn transpile_blender_body(
     source: &str,
-    warnings: &mut Vec<String>,
-    mapped_calls: &mut Vec<String>,
+    report: &mut ConversionReport,
     include_comments: bool,
 ) -> String {
     let mut out_lines = Vec::new();
     let mut inside_operator_execute = false;
     let mut execute_indent_level = 0;
 
-    for line in source.lines() {
+    for (index, line) in source.lines().enumerate() {
+        report.at_line(index + 1);
         let trimmed = line.trim();
 
         // Skip import bpy or register boilerplate
@@ -319,7 +310,7 @@ fn transpile_blender_body(
 
         // Match bpy.ops calls and translate
         if trimmed.contains("bpy.ops.") || trimmed.contains("context.") {
-            let translated = translate_bpy_expression(trimmed, warnings, mapped_calls);
+            let translated = translate_bpy_expression(trimmed, report);
             out_lines.push(translated);
             continue;
         }
@@ -342,23 +333,19 @@ fn transpile_blender_body(
     out_lines.join("\n")
 }
 
-fn translate_bpy_expression(
-    expr: &str,
-    warnings: &mut Vec<String>,
-    mapped_calls: &mut Vec<String>,
-) -> String {
+fn translate_bpy_expression(expr: &str, report: &mut ConversionReport) -> String {
     let lower = expr.to_lowercase();
 
     // Voxel Remesh
     if lower.contains("bpy.ops.object.voxel_remesh") {
-        mapped_calls.push("bpy.ops.object.voxel_remesh -> app.voxel_remesh()".into());
+        report.translated("bpy.ops.object.voxel_remesh -> app.voxel_remesh()");
         return "app.voxel_remesh()".into();
     }
     if lower.contains("remesh_voxel_size") {
         let val_re = Regex::new(r"remesh_voxel_size\s*=\s*([0-9.]+)").unwrap();
         if let Some(caps) = val_re.captures(expr) {
             let v = caps.get(1).unwrap().as_str();
-            mapped_calls.push(format!(
+            report.translated(format!(
                 "remesh_voxel_size = {v} -> app.voxel_remesh(voxel_size={v})"
             ));
             return format!("app.voxel_remesh(voxel_size={v})");
@@ -367,13 +354,13 @@ fn translate_bpy_expression(
 
     // Decimate
     if lower.contains("decimate") {
-        mapped_calls.push("bpy.ops.object.modifier_add(type='DECIMATE') -> app.decimate()".into());
+        report.translated("bpy.ops.object.modifier_add(type='DECIMATE') -> app.decimate()");
         return "app.decimate(keep_percent=25.0)".into();
     }
 
     // Subdivision
     if lower.contains("subdivision_set") || lower.contains("subsurf") {
-        mapped_calls.push("bpy.ops.object.subdivision_set -> app.subdivide(smooth=True)".into());
+        report.translated("bpy.ops.object.subdivision_set -> app.subdivide(smooth=True)");
         return "app.subdivide(smooth=True)".into();
     }
 
@@ -392,7 +379,7 @@ fn translate_bpy_expression(
         } else {
             "Draw"
         };
-        mapped_calls.push(format!(
+        report.translated(format!(
             "sculpt brush select -> app.select_brush('{brush_name}')"
         ));
         return format!("app.select_brush('{brush_name}')");
@@ -400,39 +387,39 @@ fn translate_bpy_expression(
 
     // Primitives
     if lower.contains("primitive_uv_sphere_add") || lower.contains("primitive_ico_sphere_add") {
-        mapped_calls.push("primitive_uv_sphere_add -> app.add_primitive('sphere')".into());
+        report.translated("primitive_uv_sphere_add -> app.add_primitive('sphere')");
         return "app.add_primitive('sphere')".into();
     }
     if lower.contains("primitive_cube_add") {
-        mapped_calls.push("primitive_cube_add -> app.add_primitive('cube')".into());
+        report.translated("primitive_cube_add -> app.add_primitive('cube')");
         return "app.add_primitive('cube')".into();
     }
     if lower.contains("primitive_plane_add") {
-        mapped_calls.push("primitive_plane_add -> app.add_primitive('plane')".into());
+        report.translated("primitive_plane_add -> app.add_primitive('plane')");
         return "app.add_primitive('plane')".into();
     }
 
     // Export / Import
     if lower.contains("export_scene.gltf") || lower.contains("export_scene.obj") {
-        mapped_calls.push("export_scene -> app.export_mesh('exported_scene.glb')".into());
+        report.translated("export_scene -> app.export_mesh('exported_scene.glb')");
         return "app.export_mesh('exported_scene.glb')".into();
     }
     if lower.contains("import_scene.obj") || lower.contains("import_scene.gltf") {
-        mapped_calls.push("import_scene -> app.import_file('model.obj')".into());
+        report.translated("import_scene -> app.import_file('model.obj')");
         return "app.import_file('model.obj')".into();
     }
 
     // Undo / Redo
     if lower.contains("ed.undo") {
-        mapped_calls.push("bpy.ops.ed.undo -> app.undo()".into());
+        report.translated("bpy.ops.ed.undo -> app.undo()");
         return "app.undo()".into();
     }
     if lower.contains("ed.redo") {
-        mapped_calls.push("bpy.ops.ed.redo -> app.redo()".into());
+        report.translated("bpy.ops.ed.redo -> app.redo()");
         return "app.redo()".into();
     }
 
-    warnings.push(format!("Unhandled Blender call: {expr}"));
+    report.skipped(format!("Unhandled Blender call: {expr}"));
     format!("# [Unmapped Blender]: {expr}")
 }
 

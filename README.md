@@ -30,9 +30,7 @@
 
 **OxyConvert** is an open-source desktop studio and high-throughput command-line tool built in pure safe Rust. It bridges existing digital sculpting pipelines by transpiling scripts, macros, and plugins from **Pixologic / Maxon ZBrush**, **Blender 3D**, and **Nomad Sculpt** into the standardized **`.oxyaddon`** package ecosystem designed for [**OxyBrush**](https://github.com/crisprintsstuff/OxyBrush).
 
-OxyConvert features **dual runtime compilation**:
-1. **In-Process WebAssembly (WASM - RFC 0011):** Transpiles mesh math, deformers, and button callbacks into native WebAssembly Text (`.wat`), compiled and executed in-process on OxyBrush worker threads with zero Python dependencies and native UI parameter sliders.
-2. **Background Python Addon:** Transpiles high-level scene macros, companion texture handling, and pipeline bridges into sandboxed Python addons executed via OxyBrush's Model Context Protocol (MCP) and Python runtime.
+OxyConvert translates supported operations into Python add-ons that use the OxyBrush SDK. It can also open, validate, and repack authored WebAssembly add-ons, preserving their existing module and native manifest.
 
 ---
 
@@ -53,9 +51,9 @@ Pre-built binaries are available for Windows, Linux, and macOS on the **[Release
 
 | Ecosystem | Inputs Detected | Transpilation Output |
 |---|---|---|
-| **ZBrush** | `.txt` (ZScript source), `.zsc` (compiled binary tokens), `.zip` multi-file installers | Parses `[IButton]`, `[ISlider]`, `[ISubPalette]`, math operators, and UI layout. Preserves companion `.ZMT`, `.psd`, and `.obj` assets into `assets/`. Generates WebAssembly deformation loops or Python bridge. |
-| **Blender** | `.py` (single-file scripts / add-ons), `.zip` add-on archives | Parses `bl_info`, operator classes (`bpy.types.Operator`), panel layouts (`bpy.types.Panel`), and property definitions. Generates OxyBrush UI bindings and execution handlers. |
-| **Nomad Sculpt** | `.js` (Nomad JavaScript plugins), `.json` (tool & brush presets) | Extracts parameter ranges, stroke falloff curves, and transformation matrix hooks into `.oxyaddon` definitions. |
+| **ZBrush** | `.txt` (ZScript source), `.zsc` (compiled binary tokens), `.zip` multi-file installers | Translates supported ZScript commands to Python. Compiled scripts produce a starting point for a manual port. Preserves companion assets from ZBrush ZIPs. |
+| **Blender** | `.py` (single-file scripts / add-ons), `.zip` add-on archives | Reads add-on metadata and translates supported operations in the selected Python file. |
+| **Nomad Sculpt** | `.js` (Nomad JavaScript plugins), `.json` (tool & brush presets) | Maps supported brush settings and operations to OxyBrush Python calls. |
 
 ---
 
@@ -63,15 +61,13 @@ Pre-built binaries are available for Windows, Linux, and macOS on the **[Release
 
 - **Dual-Pane Studio GUI:**
   - Modern dark themes (Graphite, Charcoal, Slate, Warm Umber, ZBrush Classic).
-  - Side-by-side editing: Live source editor on the left with syntax presets; live generated package inspector on the right with tabbed views for Manifest (`addon.json`), Python Bridge (`__init__.py`), WebAssembly Text (`plugin.wat`), Conversion Logs, and Package File Structure.
-- **RFC 0011 WebAssembly Generator:**
-  - Converts UI controls to `WasmParam` bindings (sliders, steppers, toggles).
-  - Emits linear-memory vertex iteration loops (`read_positions`, `write_positions`, `read_mask`, `overlay`, `param`, `log`) for instantaneous real-time mesh operations.
+  - Edit a source alongside its Python output, manifest, and conversion report. Authored WebAssembly text is editable when included in an imported package.
+- **Conversion preflight:** See translated operations and skipped commands, jump to their source lines when available, and check the finished archive with OxyBrush’s plug-in loader before installing.
 - **Unique Package Namespacing:**
   - Dynamically sanitizes plugin names and IDs into isolated filesystem stems (`safe_stem()`). Never overwrites existing user plugins with generic folder names.
 - **Lossless Companion Asset Packaging:**
   - Automatically identifies, validates, and routes textures (`.png`, `.jpg`, `.psd`), materials (`.ZMT`), and meshes (`.obj`) into the `.oxyaddon` `assets/` subfolder.
-- **One-Click Direct Installation:**
+- **Direct installation after validation.**
   - Automatically detects OxyBrush plugin repositories across Windows (`AppData/Local/OxyBrush/plugins`), Linux (`~/.local/share/oxybrush/plugins`), and macOS (`~/Library/Application Support/OxyBrush/plugins`).
 - **100% Safe Pure Rust:**
   - Enforces `#[forbid(unsafe_code)]` across the entire codebase.
@@ -92,11 +88,11 @@ oxyconvert
 ```
 
 1. Click **Open…** or drop a supported script, archive, or `.oxyaddon` into the window.
-2. Choose a **Runtime** for conversion.
-   - `WebAssembly (WASM)` for in-process high-speed mesh transforms and native UI controls.
-   - `Python` for high-level scripting, filesystem actions, and companion bridges.
-3. Use the tabs next to the source name to review **Python** or **WebAssembly**, the **Manifest**, and any warnings in **Report**. Drag the divider to give either pane more room.
-4. Choose **Save Package…** to export a `.oxyaddon` or **Install to OxyBrush** to use the package locally.
+2. Review the runtime and **Report**. Converted scripts use Python. An imported add-on keeps its chosen runtime. Click a line number to jump to the original source when available.
+3. Review the **Manifest** or generated **Python**, and choose **Check Package…** when you’re ready to install. A successful check enables **Install to OxyBrush**. Editing the output or manifest requires a fresh check.
+4. Choose **Save Package…** to export a `.oxyaddon` for further editing, testing, or installation.
+
+The package check uses the OxyBrush Beta plug-in loader (API 1–7) without invoking a plug-in command. It checks the Python entry file or loads the WebAssembly module. Test the add-on’s behavior in your target OxyBrush version.
 
 On a fresh launch, choose **Try an example** to explore a conversion. **File → Open Recent** lists the files you opened and the packages you saved. OxyStudio can also show this local history in **Recent**. Use `oxyconvert open "path/to/file.oxyaddon"` to open a file in the desktop app from the command line.
 
@@ -113,7 +109,7 @@ The desktop uses the OxyBrush suite’s Sculptor colors and Inter typography, wi
 
 ### 1. Convert Scripts or ZIP Packages
 
-The `convert` command generates a Python add-on. To generate WebAssembly, choose that runtime in the desktop app or use the Suite API.
+The `convert` command generates a Python add-on and prints conversion findings.
 
 ```bash
 # Convert a ZBrush ZScript
@@ -222,10 +218,10 @@ let client = OxcClient::discover().expect("OxyConvert is running");
 let status = client.status().unwrap();
 println!("OxyConvert status: {}", status.status);
 
-// Convert a ZScript to in-process WebAssembly
+// Convert a ZScript to an OxyBrush Python add-on
 let result = client.convert(ConvertRequest {
     source: Some("[IButton, \"Deform\", \"Scale\", [VarSet, s, 1.2]]".into()),
-    runtime: Some("wasm".into()),
+    runtime: Some("python".into()),
     install_direct: Some(true),
     ..Default::default()
 }).unwrap();
@@ -290,9 +286,10 @@ OxyConvert follows the formal `.oxyaddon` specification outlined in [**SPEC_OXYA
 Packages are standard ZIP archives containing:
 ```
 addon.oxyaddon (ZIP archive)
-├── addon.json         # Manifest (metadata, UI bindings, permissions, entrypoint)
-├── plugin.wat         # WebAssembly Text module (kind: "wasm")
-├── __init__.py        # Python entrypoint (kind: "python")
+├── plugin.json        # OxyBrush loader manifest
+├── manifest.json      # Extended OxyConvert metadata when packaged by Convert
+├── plugin.wat         # Or plugin.wasm, for an authored WebAssembly package
+├── main.py            # Default entry point for a Python package
 ├── assets/            # Companion textures, icons, materials (.ZMT), meshes
 └── docs/              # Readme, license, changelog
 ```

@@ -299,7 +299,7 @@ pub fn handle_status() -> ApiStatusResponse {
             "blender".to_string(),
             "nomad".to_string(),
         ],
-        supported_runtimes: vec!["wasm".to_string(), "python".to_string()],
+        supported_runtimes: vec!["python".into()],
         oxybrush_plugins_dir: plugins_dir.map(|p| p.to_string_lossy().to_string()),
         installed_addons_count: plugins_count,
         endpoint: "http://127.0.0.1".to_string(),
@@ -324,7 +324,7 @@ pub fn handle_detect(req: DetectRequest) -> DetectResponse {
 }
 
 pub fn handle_convert(req: ConvertRequest) -> ConvertResponse {
-    let runtime = match req.runtime.as_deref().unwrap_or("wasm") {
+    let runtime = match req.runtime.as_deref().unwrap_or("python") {
         "python" => PluginRuntime::Python,
         _ => PluginRuntime::Wasm,
     };
@@ -460,7 +460,16 @@ pub fn handle_convert(req: ConvertRequest) -> ConvertResponse {
 
     let result = convert_script(&script_source, eco, &options);
 
-    let wat_code = result.wasm_definition.as_ref().map(|w| w.wat_code.clone());
+    let wat_code = result.wat_code.clone();
+    let actual_runtime = PluginRuntime::Python;
+    let warnings: Vec<_> = result
+        .report
+        .warnings()
+        .map(|finding| match finding.line {
+            Some(line) => format!("Line {line}: {}", finding.message),
+            None => finding.message.clone(),
+        })
+        .collect();
     let mut pkg = AddonPackage::new(result.manifest.clone(), result.python_code.clone());
     pkg.wat_script = wat_code.clone();
 
@@ -475,11 +484,11 @@ pub fn handle_convert(req: ConvertRequest) -> ConvertResponse {
             return ConvertResponse {
                 success: false,
                 ecosystem: format!("{:?}", result.source_ecosystem).to_lowercase(),
-                runtime: format!("{runtime:?}").to_lowercase(),
+                runtime: format!("{actual_runtime:?}").to_lowercase(),
                 manifest: Some(result.manifest),
                 wat_code,
                 python_code: Some(result.python_code),
-                warnings: result.warnings,
+                warnings,
                 package_path: None,
                 installed_path: None,
                 bundle_base64: None,
@@ -490,10 +499,11 @@ pub fn handle_convert(req: ConvertRequest) -> ConvertResponse {
     }
 
     // Direct install if requested
+    let mut error = None;
     if req.install_direct.unwrap_or(false) {
         match install_addon(&pkg, false, true) {
             Ok(p) => installed_path = Some(p.to_string_lossy().to_string()),
-            Err(e) => log::warn!("Direct install failed: {e}"),
+            Err(e) => error = Some(format!("Direct install failed: {e}")),
         }
     }
 
@@ -505,17 +515,17 @@ pub fn handle_convert(req: ConvertRequest) -> ConvertResponse {
     }
 
     ConvertResponse {
-        success: true,
+        success: error.is_none(),
         ecosystem: format!("{:?}", result.source_ecosystem).to_lowercase(),
-        runtime: format!("{runtime:?}").to_lowercase(),
+        runtime: format!("{actual_runtime:?}").to_lowercase(),
         manifest: Some(result.manifest),
         wat_code,
         python_code: Some(result.python_code),
-        warnings: result.warnings,
+        warnings,
         package_path: written_path,
         installed_path,
         bundle_base64,
-        error: None,
+        error,
     }
 }
 
