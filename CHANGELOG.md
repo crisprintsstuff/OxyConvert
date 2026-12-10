@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## [0.2.1]
+
 - Start with an empty editor and make the bundled example available from the main workspace.
 - Open scripts and packages from the desktop file history, OxyStudio, or the `oxyconvert open` command.
 - Open `.oxyaddon` files in the desktop app through the Windows file association and use the current OxyBrush plug-ins directory for direct installation.
@@ -13,4 +15,5 @@
 - Start and stop the loopback API from the Suite menu. Desktop and CLI sessions require a bearer token and discoverable sessions store it in the local discovery file.
 - Rehearse Windows, Linux, and macOS packages as GitHub Actions artifacts. Published releases include SHA-256 checksums and use the checked-in notes when the release description is blank.
 
+[0.2.1]: https://github.com/crisprintsstuff/OxyConvert/releases/tag/v0.2.1
 [0.2.0]: https://github.com/crisprintsstuff/OxyConvert/releases/tag/v0.2.0
